@@ -265,6 +265,27 @@ async function toLobby(code) {
   up[b + 'turn'] = { phase: 'lobby', at: now() }; ['roster', 'qs', 'results', 'done', 'starting', 'given', 'self', 'cards'].forEach(k => { up[b + k] = null; });
   up['answers/' + code] = null; up['live/' + code] = null; await update(ref(db), up);
 }
+// ----- روبوتات للتجربة: تقيّم وحدها، وتديرها شاشة العرض -----
+const BOTS = [['روبوت فهيم', 'm', '🤖'], ['روبوتة حنونة', 'f', '👾'], ['روبوت كسلان', 'm', '🦾'], ['روبوتة نكدية', 'f', '🛸'], ['روبوت فيلسوف', 'm', '👽'], ['روبوتة مشاغبة', 'f', '🎃']];
+const isBot = (st, p) => !!P(st, p).bot;
+function addBot(code, st) {
+  const ps = st.players || {}, names = Object.keys(ps).map(k => ps[k].name), b = BOTS.filter(x => names.indexOf(x[0]) < 0)[0]; if (!b) { toast('الحد الأقصى ستة روبوتات'); return Promise.resolve(); }
+  const used = Object.keys(ps).map(k => ps[k].color); let color = COLORS.findIndex((x, i) => used.indexOf(i) < 0); if (color < 0) color = 0;
+  return set(R('rooms/' + code + '/players/pbot' + Math.random().toString(36).slice(2, 9)), { name: b[0], g: b[1], emoji: b[2], color, bot: 1, joined: serverTimestamp() });
+}
+// رقم شبه عشوائي ثابت للنص نفسه: فتعطي كل الشاشات النتيجة ذاتها
+function hash01(s) { let h = 2166136261; for (let i = 0; i < s.length; i++) { h ^= s.charCodeAt(i); h = Math.imul(h, 16777619); } h ^= h >>> 13; h = Math.imul(h, 1540483477); h ^= h >>> 15; return (h >>> 0) / 4294967296; }
+const botSent = {};
+function botTick(code, st) {
+  const T = st && st.turn; if (!T || !asking(T) || T.paused || now() < T.at) return;
+  const K = askKey(T), all = alive(st), done = (st.done && st.done[K]) || {}, seed = code + (st.starting || '') + K;
+  all.filter(p => isBot(st, p) && !done[p]).forEach(b => {
+    const id = K + b + T.at; if (botSent[id] || now() < T.at + 1500 + hash01(seed + b) * 4000) return; botSent[id] = 1;
+    // للجميع رأي متقارب في الشخص الواحد، ولكل روبوت مزاجه فوق ذلك
+    const v = (t, swing) => pack(r1(Math.max(0, Math.min(10, hash01(seed + t) * 10 + (hash01(seed + t + b) - .5) * swing)))), out = {}; all.forEach(t => { if (t !== b) out[t] = v(t, 4); }); if (T.phase === 'sq') out.me = v(b, 9);
+    const up = {}; up['answers/' + code + '/' + K + '/' + b] = out; up['rooms/' + code + '/done/' + K + '/' + b] = true; update(ref(db), up).catch(e => { console.error(e); delete botSent[id]; });
+  });
+}
 async function wipeRoom(code) { const up = {}; ['rooms/', 'answers/', 'live/'].forEach(k => { up[k + code] = null; }); await update(ref(db), up); }
 async function kick(code, st, id) {
   const up = {}; up['rooms/' + code + '/players/' + id] = null;
@@ -372,13 +393,13 @@ function burst(list, n, size, spread) {
 const REACT = { '😂': 'laugh', '💀': 'skull', '🔥': 'fire', '👏': 'clap' };
 const preload = () => Object.keys(REACT).forEach(k => { const i = new Image(); i.src = './emo-' + REACT[k] + '.webp'; });
 let flying = 0, lane = 0;
-const LANES = [3, 84, 14, 73, 8, 79, 19, 68];   // على الجانبين حتى لا تغطي الاسم والدرجة
+const LANES = [0, 90, 3.5, 86.5];   // على الجانبين حتى لا تغطي الاسم والدرجة
 function floatReaction(e, name) {
   if (flying > 22) return; flying++;
   const d = document.createElement('div'), im = new Image(), s = document.createElement('small'); im.alt = e; im.className = 'emo'; im.src = './emo-' + REACT[e] + '.webp'; im.onerror = () => { im.replaceWith(document.createTextNode(e)); };
   s.textContent = String(name || '').slice(0, 20); d.appendChild(im); d.appendChild(s);
-  d.style.cssText = 'bottom:0;left:' + LANES[lane++ % LANES.length] + '%;font-size:9rem'; $fly.appendChild(d);
-  const w = (Math.random() < .5 ? -1 : 1) * (1.5 + Math.random() * 2.5), X = (x, y, k, r) => 'translate(' + x + 'rem,' + y + 'rem) scale(' + k + ') rotate(' + r + 'deg)';
+  d.style.cssText = 'bottom:0;left:' + LANES[lane++ % LANES.length] + '%;font-size:8rem'; $fly.appendChild(d);
+  const w = (Math.random() < .5 ? -1 : 1) * (.6 + Math.random() * 1.2), X = (x, y, k, r) => 'translate(' + x + 'rem,' + y + 'rem) scale(' + k + ') rotate(' + r + 'deg)';
   const end = () => { d.remove(); flying--; };
   const an = d.animate([{ transform: X(0, 14, .3, 0), opacity: 0 }, { transform: X(0, -5, 1.18, -7), opacity: 1, offset: .1 }, { transform: X(0, -3, 1, 0), offset: .17 }, { transform: X(w, -13, 1, 7), offset: .4 }, { transform: X(-w, -23, 1, -7), offset: .63 }, { transform: X(w * .7, -32, 1, 5), opacity: 1, offset: .84 }, { transform: X(0, -40, .7, 0), opacity: 0 }],
     { duration: 5200, easing: 'linear', fill: 'both' }); an.onfinish = an.oncancel = end;
@@ -410,7 +431,7 @@ function runTV(code) {
   onValue(R('rooms/' + code), s => { tv.st = clean(s.val()); renderTV(); }, dbErr);
   onChildAdded(query(R('live/' + code), limitToLast(8)), s => { const v = s.val(); if (v && v.t > now() - 3500 && REACT[v.e]) floatReaction(v.e, v.n); }, () => {});
   watchdog(code, () => tv.st, () => true);
-  setInterval(tvClock, 200);
+  setInterval(tvClock, 200); setInterval(() => botTick(code, tv.st), 400);
 }
 function dbErr(e) {
   console.error(e);
@@ -429,7 +450,9 @@ function tvCtl() {
   const c = $('ctl'), T = tv.st && tv.st.turn; if (!c || !T) return;
   const end = (T.phase === 'final' || T.phase === 'sr') && T.i >= (T.L || []).length;
   const main = T.paused ? 'متابعة' : end ? 'لعبة جديدة' : { lobby: 'ابدأ اللعبة', reveal: 'التالي', question: 'كشف الآن', final: 'اللقب التالي', stats: 'إلى الألقاب', sq: 'الصفة التالية', sr: 'التالي' }[T.phase] || '';
-  c.innerHTML = '<button id="cM">' + (Snd.muted ? '🔇 تشغيل الصوت' : '🔊 كتم') + '</button><button id="cF">ملء الشاشة</button>' + (main ? '<button id="cN" style="background:var(--green)">' + main + '</button>' : '');
+  c.innerHTML = '<button id="cM">' + (Snd.muted ? '🔇 تشغيل الصوت' : '🔊 كتم') + '</button><button id="cF">ملء الشاشة</button>' + (T.phase === 'lobby' ? '<button id="cB">🤖 إضافة روبوت</button><button id="cP">🎮 العب من هذا الجهاز</button>' : '') + (main ? '<button id="cN" style="background:var(--green)">' + main + '</button>' : '');
+  c.classList.toggle('stay', T.phase === 'lobby');
+  if ($('cB')) { $('cB').onclick = () => run(addBot(tv.code, tv.st)); $('cP').onclick = () => { if (!window.open(location.pathname + '?room=' + tv.code, 'player', 'width=430,height=860')) toast('المتصفح منع فتح النافذة، اسمح بالنوافذ المنبثقة ثم أعد الضغط'); }; }
   $('cM').onclick = tvMute; $('cF').onclick = tvFull;
   if (!main) return; const ask = !T.paused && (asking(T) || end); let sure = false;
   $('cN').onclick = () => {
@@ -498,18 +521,18 @@ function tvClock() {
 // ----- كشف النتيجة -----
 function revealTimes(st, T) {
   const res = T.res || [], neg = qAt(st, T.q).k === 'neg', build = 2300, win = res.length ? build + (neg ? FART_AT : DRUM_AT) : 2300;
-  const rest = res.filter(x => x.r > 1).length, settle = win + 6500;
-  return { neg, build, win, settle, first: settle + 650, gap: 620, hint: res.length ? (rest ? settle + 650 + rest * 620 : win + 2500) : 2300 };
+  const rest = res.filter(x => x.r > 1).length, side = win + 2800, settle = win + 7600;
+  return { neg, build, win, side, settle, first: settle + 650, gap: 620, hint: res.length ? (rest ? settle + 650 + rest * 620 : side + 2500) : 2300 };
 }
 function tvReveal(el, st, T) {
   Snd.music(null);
   const q = qAt(st, T.q), res = T.res || [], M = revealTimes(st, T), W = res.filter(x => x.r === 1), O = res.filter(x => x.r > 1), k = O.length;
   const cols = k <= 4 ? 1 : k <= 10 ? 2 : 3, rows = Math.max(1, Math.ceil(k / cols)), h = Math.min(7.4, (25.4 - (rows - 1) * .9) / rows), wide = cols === 1 ? 54 : cols === 2 ? 86 : 94;
-  const qlen = q.t.length, tie = W.length, wl = W.map(w => P(st, w.p).name).join(' و').length, nf = Math.min(tie === 1 ? (wl > 12 ? 7.2 : 9) : 7, 200 / wl), ns = Math.max(2, Math.min(nf * .7, (49.5 - 10.4 * Math.min(tie, 3)) / (.5 * wl))), ff = Math.min(19.5, 96 / Math.min(tie, 5) - 3.4);
+  const qlen = q.t.length, tie = W.length, wl = W.map(w => P(st, w.p).name).join(' و').length, nf = Math.min(tie === 1 ? (wl > 12 ? 9 : 11) : 7.4, 200 / wl), ns = Math.max(2, Math.min(nf * .57, (49.5 - 10.4 * Math.min(tie, 3)) / (.5 * wl))), ff = Math.min(27, 96 / Math.min(tie, 5) - 3.4);
   el.classList.add(M.neg ? 'neg' : 'pos');
   el.innerHTML = FULL + '<div class="wipe" id="wipe"></div><div class="stage"><div class="rq" id="rq" style="font-size:' + fit(q.t, 5.6) + '">' + esc(q.t) + '</div><div class="qtop" id="qt"><span style="font-size:' + (qlen < 45 ? 3.2 : qlen < 68 ? 2.8 : 2.2) + 'rem">' + esc(q.t) + '</span></div>' +
     '<div class="build" id="bld"><div class="roul" id="rl">' + alive(st).map(p => faceHtml(P(st, p))).join('') + '<div class="qm">؟</div></div><div class="t">والمركز الأول…</div></div>' +
-    (W.length ? '<div class="win" id="win" style="--nf:' + nf + 'rem;--ns:' + ns + 'rem;--ff:' + ff + 'rem"><div class="faces">' + W.slice(0, 5).map(w => '<div class="one">' + faceHtml(P(st, w.p)) + '</div>').join('') + '</div><div class="nm">' + W.map(w => esc(P(st, w.p).name)).join(' و') + '</div>' + medal(W[0].s, q.k) + '</div>'
+    (W.length ? '<div class="win" id="win" style="--nf:' + nf + 'rem;--ns:' + ns + 'rem;--ff:' + ff + 'rem"><div class="who"><div class="faces">' + W.slice(0, 5).map(w => '<div class="one">' + faceHtml(P(st, w.p)) + '</div>').join('') + '</div><div class="nm">' + W.map(w => esc(P(st, w.p).name)).join(' و') + '</div></div><div class="ball">' + medal(W[0].s, q.k) + '</div></div>'
       : '<div class="big" id="win" style="visibility:hidden"><div class="e">🤷</div><div class="t">لم يقيّم أحد هذا السؤال</div></div>') +
     '<div class="rest" id="rest" style="--h:' + h + 'rem;width:' + wide + 'rem;left:' + (100 - wide) / 2 + 'rem;top:28.6rem;grid-template-columns:repeat(' + cols + ',minmax(0,1fr));grid-template-rows:repeat(' + rows + ',' + h + 'rem)">' +
     O.map(x => '<div class="row"><div class="rk">' + x.r + '</div>' + faceHtml(P(st, x.p)) + '<div class="nm"' + (cols > 1 && P(st, x.p).name.length > 11 ? ' style="--k:.33"' : '') + '>' + esc(P(st, x.p).name) + '</div>' + scoreHtml(x.s, q.k) + '</div>').join('') + '</div></div>';
@@ -531,6 +554,13 @@ function tvReveal(el, st, T) {
     if (M.neg) { burst(['💨', '🙈'], 4, 5.4, 34); }
     else { Snd.play('cheer'); confetti(85); burst(['🎉', '⭐', '👏'], 6, 5, 38); }
   });
+  // الجزء الأيمن من المسرح للفائز، والأيسر للدرجة. يصغر الفائز بقدر ما يلزم ليتسع له مكانه
+  atT(T.at + M.side, late => {
+    const w = win.querySelector('.who').offsetWidth / parseFloat(getComputedStyle(document.documentElement).fontSize); win.style.setProperty('--sc', Math.min(.92, 55 / Math.max(1, w)));
+    win.classList.add('split'); if (!late) { Snd.play('whoosh'); wait(620, () => Snd.play('impact', .75)); }
+  });
+  // تفاعل الروبوتات أحياناً مع النتيجة
+  alive(st).filter(p => isBot(st, p)).forEach(b => { const h = hash01(tv.code + T.at + b); if (h < .5) atT(T.at + M.win + 1000 + h * 7000, late => { if (!late) floatReaction(['😂', '💀', '🔥', '👏'][Math.floor(h * 8)], P(st, b).name); }); });
   if (O.length) atT(T.at + M.settle, () => { win.classList.add('settle'); $('qt').classList.remove('small'); $('wipe').classList.remove('on'); });
   Array.from($('rest').children).forEach((r, i) => atT(T.at + M.first + i * M.gap, late => { r.classList.add('on'); if (!late) Snd.play('violin', .9); }));
 }
@@ -748,7 +778,7 @@ function join(code, err) {
     $('g').disabled = true;
     try {
       const st = (await get(R('rooms/' + c))).val(); if (!st || !st.turn) return E('لا توجد غرفة بهذا الرمز');
-      const ps = clean(st).players; let pid = pidFor(c); const twin = Object.keys(ps).filter(k => k !== pid && ps[k].name === name)[0];
+      const ps = clean(st).players; let pid = pidFor(c); const twin = Object.keys(ps).filter(k => k !== pid && ps[k].name === name)[0]; if (twin && ps[twin].bot) return E('هذا الاسم مستخدم، اختر اسماً آخر');
       if (twin) { if (!confirm('«' + name + '» موجود في الغرفة. هل هو أنت وتريد العودة إلى مكانك؟')) return E('هذا الاسم مستخدم، اختر اسماً آخر'); pid = twin; store.set('fr_pid_' + c, pid); }
       const old = ps[pid], taken = Object.keys(ps).map(k => ps[k].emoji), cols = Object.keys(ps).map(k => ps[k].color);
       let color = COLORS.findIndex((x, i) => cols.indexOf(i) < 0); if (color < 0) color = Math.floor(Math.random() * COLORS.length);
@@ -808,7 +838,7 @@ function renderPhone() {
   if (T.phase === 'reveal') return once('rev' + T.q + T.at + h, () => {
     const lbl = T.back ? 'رجوع إلى حيث كنا' : T.q + 1 >= total(st) ? 'عرض الألقاب' : 'السؤال التالي';
     put(bar(st, '<span class="pill num">' + (T.q + 1) + ' / ' + total(st) + '</span>') + mid('📺', look, '', reactHtml() + (host ? '<button class="btn green" id="nx" disabled>' + lbl + '</button>' : ''))); bindReacts();
-    if (host) { ph.nextAt = T.at + (T.back ? 800 : Math.min(revealTimes(st, T).win + 1500, revealTimes(st, T).hint)); $('nx').onclick = () => run(goNext(code, ph.st)); }
+    if (host) { ph.nextAt = T.at + (T.back ? 800 : Math.min(revealTimes(st, T).side + 1600, revealTimes(st, T).hint)); $('nx').onclick = () => run(goNext(code, ph.st)); }
   });
   // مرحلة السؤال
   if (alive(st).indexOf(pid) < 0) return once('late' + h, () => put(bar(st) + mid('⏳', 'اللعبة بدأت قبل انضمامك', T.phase === 'sq' ? 'شاهد النتائج معهم على الشاشة' : 'ستدخل معهم ابتداءً من السؤال القادم')));
@@ -825,9 +855,9 @@ function renderPhone() {
 function phoneLobby(st, host) {
   const ps = st.players, ids = Object.keys(ps).sort((a, b) => (ps[a].joined || 0) - (ps[b].joined || 0));
   put(bar(st) + '<div class="mid" style="justify-content:flex-start;padding-top:14px"><h2>أنت في الغرفة</h2><p>' + (host ? (she(st, ph.pid) ? 'أنتِ المضيفة 👑 ابدئي حين يكتمل الجميع' : 'أنت المضيف 👑 ابدأ حين يكتمل الجميع') : 'بانتظار أن يبدأ المضيف اللعبة') + '</p>' +
-    (host ? '<div class="panel"><div class="lab">مؤقت لكل سؤال</div>' + timerSeg(st) + '<button class="btn dark" id="cqb">أسئلة خاصة بعائلتنا' + (st.custom.length ? ' (' + st.custom.length + ')' : '') + '</button><button class="btn green" id="sg"' + (ids.length < 2 ? ' disabled' : '') + '>ابدأ اللعبة (' + ids.length + ')</button>' + (ids.length === 2 ? '<div style="font-size:14px;color:var(--soft)">مع شخصين فقط سيعرف كل واحد تقييم الآخر له. الأفضل ثلاثة فأكثر.</div>' : '') + '</div>' : '') +
+    (host ? '<div class="panel"><div class="lab">مؤقت لكل سؤال</div>' + timerSeg(st) + '<button class="btn dark" id="cqb">أسئلة خاصة بعائلتنا' + (st.custom.length ? ' (' + st.custom.length + ')' : '') + '</button><button class="btn light" id="bt" style="border:2px solid var(--line)">🤖 إضافة روبوت للتجربة</button><button class="btn green" id="sg"' + (ids.length < 2 ? ' disabled' : '') + '>ابدأ اللعبة (' + ids.length + ')</button>' + (ids.length === 2 ? '<div style="font-size:14px;color:var(--soft)">مع شخصين فقط سيعرف كل واحد تقييم الآخر له. الأفضل ثلاثة فأكثر.</div>' : '') + '</div>' : '') +
     '<div class="plist">' + ids.map(id => '<div class="prow">' + faceHtml(ps[id]) + '<div class="nm">' + esc(ps[id].name) + (st.hostPid === id ? ' 👑' : '') + '</div>' + (id === ph.pid ? '<button class="mini" id="cp">تغيير الصورة</button>' : host ? '<button class="mini bad" data-k="' + id + '">إزالة</button>' : '') + '</div>').join('') + '</div></div>');
-  if (host) { bindTimer(); $('cqb').onclick = customSheet; customList(); $('sg').onclick = () => { $('sg').disabled = true; startGame(ph.code).catch(e => { console.error(e); toast('تعذر البدء، حاول مرة أخرى'); }); }; bindKick(); }
+  if (host) { bindTimer(); $('cqb').onclick = customSheet; $('bt').onclick = () => { $('bt').disabled = true; run(addBot(ph.code, ph.st)); }; customList(); $('sg').onclick = () => { $('sg').disabled = true; startGame(ph.code).catch(e => { console.error(e); toast('تعذر البدء، حاول مرة أخرى'); }); }; bindKick(); }
   $('cp').onclick = photoSheet;
 }
 function photoSheet() {
@@ -978,7 +1008,7 @@ function hostSheet() {
   $over.innerHTML = '<div class="veil" id="sv"><div class="sheet" id="sheet"><div class="top"><span>لوحة المضيف</span><button class="mini" id="sx">إغلاق</button></div><div style="height:14px"></div>' +
     (T.paused ? B('h1', 'green', 'متابعة اللعبة') : T.phase === 'question' ? B('h2', '', 'إيقاف مؤقت') + B('h3', 'yellow', 'كشف النتيجة الآن') + B('h4', 'dark', 'تخطي هذا السؤال') : T.phase === 'reveal' ? B('h2', '', 'إيقاف مؤقت') : T.phase === 'stats' ? B('h7', 'dark', 'تخطي إلى الألقاب') : T.phase === 'sq' ? B('h2', '', 'إيقاف مؤقت') + B('h8', 'yellow', 'الصفة التالية دون انتظار') + B('h9', 'dark', 'إنهاء الجولة وعرض النتائج') : T.i < (T.L || []).length ? (T.phase === 'sr' ? B('h10', 'dark', 'تخطي إلى نهاية الجولة') : B('h6', 'dark', 'تخطي إلى كل البطاقات')) : '') +
     '<h3>مؤقت السؤال (من السؤال القادم)</h3>' + timerSeg(st) +
-    '<h3>اللاعبون</h3><div class="plist" style="max-width:none;border:1px solid var(--line)">' + Object.keys(st.players).map(id => '<div class="prow">' + faceHtml(P(st, id)) + '<div class="nm">' + esc(P(st, id).name) + '</div>' + (id === ph.pid ? '👑' : '<button class="mini" data-h="' + id + '">اجعله المضيف</button>' + (['question', 'reveal', 'lobby'].indexOf(T.phase) < 0 ? '' : '<button class="mini bad" data-k="' + id + '">إزالة</button>')) + '</div>').join('') + '</div>' +
+    '<h3>اللاعبون</h3><div class="plist" style="max-width:none;border:1px solid var(--line)">' + Object.keys(st.players).map(id => '<div class="prow">' + faceHtml(P(st, id)) + '<div class="nm">' + esc(P(st, id).name) + '</div>' + (id === ph.pid ? '👑' : (isBot(st, id) ? '' : '<button class="mini" data-h="' + id + '">اجعله المضيف</button>') + (['question', 'reveal', 'lobby'].indexOf(T.phase) < 0 ? '' : '<button class="mini bad" data-k="' + id + '">إزالة</button>')) + '</div>').join('') + '</div>' +
     (past.length && !T.paused && T.phase !== 'sq' && T.phase !== 'sr' ? '<h3>إعادة عرض نتيجة سابقة</h3>' + past.map(q => '<button class="qpast" data-q="' + q + '"><b class="num">' + (q + 1) + '</b> · ' + esc(qAt(st, q).t) + '</button>').join('') : '') +
     (T.phase === 'question' || T.phase === 'reveal' ? '<h3>إنهاء</h3>' + B('h5', 'red', 'إنهاء الأسئلة وعرض الألقاب') : '') + '</div></div>';
   $('sheet').scrollTop = keep; const on = (id, fn) => { if ($(id)) $(id).onclick = () => { closeSheet(); fn(); }; };
