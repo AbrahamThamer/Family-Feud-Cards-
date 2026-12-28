@@ -199,28 +199,26 @@ input[type=range]::-moz-range-thumb{width:24px;height:24px;border-radius:50%;bac
 .roul .qm{position:absolute;left:0;right:0;top:50%;transform:translateY(-50%);font-size:12rem;font-weight:900;line-height:1;visibility:hidden}
 .roul.hush .face{visibility:hidden!important} .roul.hush .qm{visibility:visible}
 .build .t{font-size:4.4rem;font-weight:900}
-.win{position:absolute;left:0;right:0;top:6.4rem;height:48rem;display:flex;align-items:center;justify-content:center;transform:scale(0);transition:transform .55s cubic-bezier(.2,1.6,.4,1)}
-.win.on{transform:scale(1)}
-.win .who{position:relative;z-index:2;text-align:center;transition:transform .85s cubic-bezier(.45,-.25,.2,1.12)}
-.win .faces{display:flex;justify-content:center;align-items:flex-end}
-.win .one{margin:0 1.6rem}
-.win .face{width:var(--ff,27rem);height:var(--ff,27rem);font-size:calc(var(--ff,27rem)*.6);border:.8rem solid #fff}
-.win .nm{font-size:var(--nf,11rem);font-weight:900;line-height:1.35;white-space:nowrap}
-/* الدرجة مختبئة خلف الفائز، ثم تتدحرج إلى اليسار */
-.win .ball{position:absolute;left:50%;top:50%;margin:-13.5rem 0 0 -13.5rem;z-index:1;opacity:0;transform:scale(.45);transition:transform .95s cubic-bezier(.35,.1,.25,1.18),opacity .12s}
-.win .ball .medal{font-size:27rem}
-.win.split .who{transform:translateX(18.5rem) scale(var(--sc,.9))}
-.win.split .ball{opacity:1;transform:translateX(-29rem) rotate(-360deg)}
+.win{position:absolute;left:0;right:0;top:0;bottom:0;transform:scale(0);transform-origin:50% 48%;transition:transform .5s cubic-bezier(.2,1.35,.4,1)}
+.win.on{transform:none}
+.win .bg{display:none}
+.wx,.bx{position:absolute;top:var(--top,9rem);will-change:transform} .ws,.bs{will-change:transform}
+.wx{left:0;right:0;z-index:2} .ws{text-align:center;transform-origin:50% calc(var(--ff)/2)}
+.bx{left:50%;width:var(--ff);height:var(--ff);margin-left:calc(var(--ff)/-2);z-index:1;visibility:hidden} .win.split .bx{visibility:visible}
+.win .faces{display:flex;justify-content:center;height:var(--ff)}
+.win .face{width:var(--ff);height:var(--ff);font-size:calc(var(--ff)*.6);border:.8rem solid #fff} .win .face+.face{margin-right:calc(var(--ff)*-.27)}
+.win .face.more{background:var(--deep)!important;font-weight:900;font-size:calc(var(--ff)*.36);direction:ltr}
+/* الدرجة توأم الصورة: القطر نفسه والإطار نفسه */
+.win .medal{font-size:var(--ff);box-shadow:inset 0 0 0 .8rem #fff}
+.win .nm{font-weight:900;line-height:1.4;color:#fff;white-space:nowrap;transition:color .22s .36s} .win .nm span{display:inline-block}
+.win.many .nm{white-space:normal;line-height:1.3;padding-top:.8rem} .win.many .nm span{max-width:62rem;text-wrap:balance}
 /* بعد الاحتفال: الأول في بطاقة كبيرة، والبقية تحته */
-.win.settle{top:11.5rem;left:14rem;right:14rem;height:15.4rem;justify-content:flex-start;background:var(--yellow);color:var(--ink);border-radius:1rem;padding:0 2rem;animation:settle .6s cubic-bezier(.2,1.3,.4,1) both}
-.neg .win.settle{background:var(--stink);color:#fff;box-shadow:inset 0 0 0 .4rem #fff}
-@keyframes settle{from{transform:translateY(9rem) scale(1.25)}}
-.win.settle .who{flex:1;min-width:0;display:flex;align-items:center;transform:none;transition:none;text-align:start} .win.settle .faces{flex:none}
-.win.settle .ball{position:static;margin:0;transform:none;transition:none;flex:none}
-.win.settle .one{margin:0 -1.2rem 0 0} .win.settle .one:first-child{margin:0} .win.settle .one:nth-child(n+4){display:none}
-.win.settle .face{width:11.6rem;height:11.6rem;font-size:7rem;border-width:.5rem}
-.win.settle .nm{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;font-size:var(--ns,5rem);text-align:start;margin:0 2.4rem}
-.win.settle .ball .medal{font-size:12.2rem}
+.win.settle{top:11.5rem;bottom:auto;left:14rem;right:14rem;height:15.4rem;display:flex;align-items:center;padding:0 1.8rem}
+.win.settle .bg{display:block;position:absolute;left:0;right:0;top:0;bottom:0;border-radius:1rem;background:var(--yellow)} .neg .win.settle .bg{background:var(--stink);box-shadow:inset 0 0 0 .4rem #fff}
+.win.settle .wx,.win.settle .bx{position:relative;top:auto;left:auto;right:auto;margin:0;visibility:visible} .win.settle .wx{flex:1;min-width:0} .win.settle .bx{order:2;flex:none}
+.win.settle .ws{display:flex;align-items:center;text-align:start} .win.settle .faces{flex:none} .win.settle .face,.win.settle .medal{border-width:.5rem} .win.settle .medal{box-shadow:inset 0 0 0 .5rem #fff}
+.win.settle .nm{flex:1;min-width:0;font-size:var(--ns,5rem)!important;margin:0 2.2rem;padding:0;color:var(--ink)} .neg .win.settle .nm{color:#fff}
+.win.settle.many .nm span{display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}
 .rest{position:absolute;display:grid;grid-auto-flow:column;grid-gap:.9rem 1.6rem;margin:0;padding:0}
 .row{background:#fff;color:var(--ink);border-radius:.8rem;display:flex;align-items:center;height:var(--h);padding:0 calc(var(--h)*.12) 0 calc(var(--h)*.1);opacity:0;transform:translateY(3rem) scale(.8);
   transition:transform .45s cubic-bezier(.2,1.5,.4,1),opacity .2s}

@@ -126,8 +126,10 @@ function titles(st) {
   Object.keys(st.results || {}).forEach(q => (st.results[q] || []).forEach(x => here.indexOf(x.p) >= 0 && all.push({ p: x.p, s: x.s, r: x.r, q: +q })));
   const got = {}, used = {};
   const give = list => list.forEach(x => { if (!got[x.p] && !used[x.q]) { got[x.p] = x; used[x.q] = 1; } });
-  give(all.filter(x => x.r === 1).sort((a, b) => b.s - a.s));
-  give(all.filter(x => x.r > 1).sort((a, b) => a.r - b.r || b.s - a.s));
+  // اللقب لا يُعطى إلا لدرجة تستحقه (5 فأكثر)، وإلا صار «النجم الغامض»
+  const fair = all.filter(x => x.s >= 5);
+  give(fair.filter(x => x.r === 1).sort((a, b) => b.s - a.s));
+  give(fair.filter(x => x.r > 1).sort((a, b) => a.r - b.r || b.s - a.s));
   // التشويق يتصاعد: الأعلى درجة يأتي أخيراً
   return here.map(p => { const x = got[p]; return x ? { p, q: x.q, s: x.s } : { p }; }).sort((a, b) => (a.s === undefined ? -1 : a.s) - (b.s === undefined ? -1 : b.s));
 }
@@ -208,8 +210,8 @@ function statsOf(st) {
   const S = [], here = alive(st), g = st.given || {}, avg = here.filter(p => g[p] && g[p].n).map(p => ({ p, v: r1(g[p].s / g[p].n) })).sort((a, b) => b.v - a.v);
   if (avg.length > 1 && avg[0].v > avg[avg.length - 1].v) { const hi = avg[0].v, lo = avg[avg.length - 1].v, of = v => avg.filter(x => x.v === v).slice(0, 3).map(x => x.p); S.push({ k: 'gen', p: of(hi), v: hi }, { k: 'hard', p: of(lo), v: lo }); }
   let top = null, duel = null;
-  Object.keys(st.results || {}).forEach(q => { const a = st.results[q].filter(x => here.indexOf(x.p) >= 0); if (!a.length) return; if (!top || a[0].s > top.v) top = { k: 'top', p: [a[0].p], q: +q, v: a[0].s }; if (a.length > 1) { const d = r1(a[0].s - a[1].s); if (!duel || d < duel.d) duel = { k: 'duel', p: [a[0].p, a[1].p], q: +q, d, v: a[0].s, w: a[1].s }; } });
-  if (duel && Object.keys(st.results).length > 2) S.push(duel); if (top) S.push(top); return S;
+  Object.keys(st.results || {}).forEach(q => { const a = st.results[q].filter(x => here.indexOf(x.p) >= 0); if (!a.length) return; if (!top || a[0].s > top.v) top = { k: 'top', p: [a[0].p], q: +q, v: a[0].s }; if (a.length > 1 && a[0].s >= 5) { const d = r1(a[0].s - a[1].s); if (!duel || d < duel.d) duel = { k: 'duel', p: [a[0].p, a[1].p], q: +q, d, v: a[0].s, w: a[1].s }; } });
+  if (duel && Object.keys(st.results).length > 2) S.push(duel); if (top && top.v >= 5) S.push(top); return S;
 }
 const closing = st => { const S = statsOf(st); return S.length ? { phase: 'stats', at: now() + LEAD, S } : finale(st); };
 const toTitles = (code, st) => turnTx(code, cur => cur.phase === 'stats' ? finale(st) : undefined);
@@ -519,21 +521,48 @@ function tvClock() {
   tv.sec = s; c.textContent = s; c.classList.toggle('hot', s <= 5);
 }
 // ----- كشف النتيجة -----
+// حركة المركز الأول: صورته في الوسط والدرجة خلفها تماماً وبقطرها نفسه. يصغران معاً بالمقدار نفسه، ثم يفترقان
+// بالمسافة نفسها وبالتوقيت نفسه: الصورة واسمها يميناً، والدرجة يساراً، ومركزاهما على خط أفقي واحد دائماً
+const SPLIT = { scale: .86, dx: 21, move: { duration: 1150, delay: 170, easing: 'cubic-bezier(.68,0,.14,1)', fill: 'both' }, size: { duration: 760, easing: 'cubic-bezier(.4,0,.2,1)', fill: 'both' } };
+const remPx = () => parseFloat(getComputedStyle(document.documentElement).fontSize);
+function layoutWinner(win, ff) {
+  // الاسم بأكبر حجم يتسع له مكانه بعد الانزياح، ثم يوسَّط الكل عمودياً تحت السؤال
+  const nm = win.querySelector('.nm'), sp = nm.firstChild, u = remPx(), many = win.classList.contains('many'); let f = many ? 5 : 11; nm.style.fontSize = f + 'rem';
+  const w = sp.offsetWidth / u; if (!many && w > 62) { f *= 62 / w; nm.style.fontSize = f + 'rem'; }
+  win.style.setProperty('--top', 30.6 - win.querySelector('.ws').offsetHeight / u / 2 + 'rem'); 
+  // حجم الاسم في بطاقة الترتيب: العرض المتاح بين الصورة والدرجة
+  const n = win.querySelectorAll('.face').length, em = sp.offsetWidth / u / f, room = 72 - 3.6 - 4.4 - 11.8 * 2 - 8.6 * (n - 1); win.style.setProperty('--ns', many ? '2.7rem' : Math.min(6.4, room / em) + 'rem');
+}
+function splitWinner(win, late) {
+  const q = s => win.querySelector(s), u = remPx(), F = q('.faces'), last = F.lastElementChild, x0 = tieOffset(F, last) / u, X = v => 'translateX(' + v + 'rem)', S = [{ transform: 'scale(1)' }, { transform: 'scale(' + SPLIT.scale + ')' }];
+  win.classList.add('split');
+  const an = [q('.wx').animate([{ transform: X(0) }, { transform: X(SPLIT.dx) }], SPLIT.move), q('.bx').animate([{ transform: X(x0) }, { transform: X(-SPLIT.dx) }], SPLIT.move), q('.ws').animate(S, SPLIT.size), q('.bs').animate(S, SPLIT.size)];
+  if (late) an.forEach(a => a.finish()); return an;
+}
+// عند التعادل تخرج الدرجة من خلف الصورة الأقرب إلى اليسار
+const tieOffset = (F, last) => { const a = F.getBoundingClientRect(), b = last.getBoundingClientRect(); return F.children.length < 2 ? 0 : (b.left + b.width / 2) - (a.left + a.width / 2); };
+// الانتقال إلى الترتيب: كل عنصر ينتقل من مكانه الحالي إلى مكانه في البطاقة دون قفز
+function settleWinner(win, parts, late) {
+  const E = ['.faces', '.nm span', '.medal'].map(s => win.querySelector(s)), A = E.map(e => e.getBoundingClientRect()); parts.forEach(a => a.cancel()); win.classList.remove('split'); win.classList.add('settle'); win.style.setProperty('--ff', '11.8rem'); if (late) return;
+  const o = { duration: 850, easing: 'cubic-bezier(.62,0,.16,1)', fill: 'backwards' };
+  E.forEach((e, i) => { const a = A[i], b = e.getBoundingClientRect(), k = a.height / b.height; e.animate([{ transform: 'translate(' + (a.left + a.width / 2 - b.left - b.width / 2) + 'px,' + (a.top + a.height / 2 - b.top - b.height / 2) + 'px) scale(' + k + ')' }, { transform: 'none' }], o); });
+  win.querySelector('.bg').animate([{ opacity: 0, transform: 'scale(.94,.8)' }, { opacity: 1, transform: 'none' }], { duration: 520, delay: 230, easing: 'cubic-bezier(.2,.8,.3,1)', fill: 'backwards' });
+}
 function revealTimes(st, T) {
-  const res = T.res || [], neg = qAt(st, T.q).k === 'neg', build = 2300, win = res.length ? build + (neg ? FART_AT : DRUM_AT) : 2300;
-  const rest = res.filter(x => x.r > 1).length, side = win + 2800, settle = win + 7600;
-  return { neg, build, win, side, settle, first: settle + 650, gap: 620, hint: res.length ? (rest ? settle + 650 + rest * 620 : side + 2500) : 2300 };
+  const res = (T.res || []).filter((x, i, a) => a[0].s > 0), neg = qAt(st, T.q).k === 'neg', build = 2300, win = res.length ? build + (neg ? FART_AT : DRUM_AT) : 2300;
+  const rest = res.filter(x => x.r > 1).length, side = win + 2600, settle = win + 7600;
+  return { neg, build, win, side, settle, first: settle + 950, gap: 620, hint: res.length ? (rest ? settle + 950 + rest * 620 : side + 2500) : 2300 };
 }
 function tvReveal(el, st, T) {
   Snd.music(null);
-  const q = qAt(st, T.q), res = T.res || [], M = revealTimes(st, T), W = res.filter(x => x.r === 1), O = res.filter(x => x.r > 1), k = O.length;
+  const q = qAt(st, T.q), res = T.res || [], M = revealTimes(st, T), zero = res.length > 0 && res[0].s === 0, W = zero ? [] : res.filter(x => x.r === 1), O = zero ? [] : res.filter(x => x.r > 1), k = O.length;
   const cols = k <= 4 ? 1 : k <= 10 ? 2 : 3, rows = Math.max(1, Math.ceil(k / cols)), h = Math.min(7.4, (25.4 - (rows - 1) * .9) / rows), wide = cols === 1 ? 54 : cols === 2 ? 86 : 94;
-  const qlen = q.t.length, tie = W.length, wl = W.map(w => P(st, w.p).name).join(' و').length, nf = Math.min(tie === 1 ? (wl > 12 ? 9 : 11) : 7.4, 200 / wl), ns = Math.max(2, Math.min(nf * .57, (49.5 - 10.4 * Math.min(tie, 3)) / (.5 * wl))), ff = Math.min(27, 96 / Math.min(tie, 5) - 3.4);
+  const qlen = q.t.length, tie = W.length, ff = tie === 1 ? 27 : tie === 2 ? 26 : tie === 3 ? 22 : 19, shownW = W.slice(0, tie > 4 ? 3 : 4), wname = W.map(w => P(st, w.p).name).join(' و');
   el.classList.add(M.neg ? 'neg' : 'pos');
   el.innerHTML = FULL + '<div class="wipe" id="wipe"></div><div class="stage"><div class="rq" id="rq" style="font-size:' + fit(q.t, 5.6) + '">' + esc(q.t) + '</div><div class="qtop" id="qt"><span style="font-size:' + (qlen < 45 ? 3.2 : qlen < 68 ? 2.8 : 2.2) + 'rem">' + esc(q.t) + '</span></div>' +
     '<div class="build" id="bld"><div class="roul" id="rl">' + alive(st).map(p => faceHtml(P(st, p))).join('') + '<div class="qm">؟</div></div><div class="t">والمركز الأول…</div></div>' +
-    (W.length ? '<div class="win" id="win" style="--nf:' + nf + 'rem;--ns:' + ns + 'rem;--ff:' + ff + 'rem"><div class="who"><div class="faces">' + W.slice(0, 5).map(w => '<div class="one">' + faceHtml(P(st, w.p)) + '</div>').join('') + '</div><div class="nm">' + W.map(w => esc(P(st, w.p).name)).join(' و') + '</div></div><div class="ball">' + medal(W[0].s, q.k) + '</div></div>'
-      : '<div class="big" id="win" style="visibility:hidden"><div class="e">🤷</div><div class="t">لم يقيّم أحد هذا السؤال</div></div>') +
+    (W.length ? '<div class="win' + (tie > 2 ? ' many' : '') + '" id="win" style="--ff:' + ff + 'rem"><div class="bg"></div><div class="bx"><div class="bs">' + medal(W[0].s, q.k) + '</div></div><div class="wx"><div class="ws"><div class="faces">' + shownW.map(w => faceHtml(P(st, w.p))).join('') + (tie > 4 ? '<div class="face more"><span>+' + (tie - 3) + '</span></div>' : '') + '</div><div class="nm"><span>' + esc(wname) + '</span></div></div></div></div>'
+      : '<div class="big" id="win" style="visibility:hidden"><div class="e">' + (zero ? '😅' : '🤷') + '</div><div class="t">' + (zero ? 'صفر للجميع!' : 'لم يقيّم أحد هذا السؤال') + '</div>' + (zero ? '<div class="s">لا أحد يستحق المركز الأول هنا</div>' : '') + '</div>') +
     '<div class="rest" id="rest" style="--h:' + h + 'rem;width:' + wide + 'rem;left:' + (100 - wide) / 2 + 'rem;top:28.6rem;grid-template-columns:repeat(' + cols + ',minmax(0,1fr));grid-template-rows:repeat(' + rows + ',' + h + 'rem)">' +
     O.map(x => '<div class="row"><div class="rk">' + x.r + '</div>' + faceHtml(P(st, x.p)) + '<div class="nm"' + (cols > 1 && P(st, x.p).name.length > 11 ? ' style="--k:.33"' : '') + '>' + esc(P(st, x.p).name) + '</div>' + scoreHtml(x.s, q.k) + '</div>').join('') + '</div></div>';
   const late0 = now() > T.at + 400; if (late0) { el.classList.add('instant'); setTimeout(() => el.classList.remove('instant'), 60); }
@@ -554,14 +583,12 @@ function tvReveal(el, st, T) {
     if (M.neg) { burst(['💨', '🙈'], 4, 5.4, 34); }
     else { Snd.play('cheer'); confetti(85); burst(['🎉', '⭐', '👏'], 6, 5, 38); }
   });
-  // الجزء الأيمن من المسرح للفائز، والأيسر للدرجة. يصغر الفائز بقدر ما يلزم ليتسع له مكانه
-  atT(T.at + M.side, late => {
-    const w = win.querySelector('.who').offsetWidth / parseFloat(getComputedStyle(document.documentElement).fontSize); win.style.setProperty('--sc', Math.min(.92, 55 / Math.max(1, w)));
-    win.classList.add('split'); if (!late) { Snd.play('whoosh'); wait(620, () => Snd.play('impact', .75)); }
-  });
+  layoutWinner(win, ff);
+  let parts = [];
+  atT(T.at + M.side, late => { parts = splitWinner(win, late); if (!late) { Snd.play('whoosh', .8); wait(760, () => Snd.play('impact', .6)); } });
   // تفاعل الروبوتات أحياناً مع النتيجة
   alive(st).filter(p => isBot(st, p)).forEach(b => { const h = hash01(tv.code + T.at + b); if (h < .5) atT(T.at + M.win + 1000 + h * 7000, late => { if (!late) floatReaction(['😂', '💀', '🔥', '👏'][Math.floor(h * 8)], P(st, b).name); }); });
-  if (O.length) atT(T.at + M.settle, () => { win.classList.add('settle'); $('qt').classList.remove('small'); $('wipe').classList.remove('on'); });
+  if (O.length) atT(T.at + M.settle, late => { settleWinner(win, parts, late); $('qt').classList.remove('small'); $('wipe').classList.remove('on'); });
   Array.from($('rest').children).forEach((r, i) => atT(T.at + M.first + i * M.gap, late => { r.classList.add('on'); if (!late) Snd.play('violin', .9); }));
 }
 // ----- الألقاب -----
@@ -570,7 +597,7 @@ function galaTimes(T) {
   const n = (T.L || []).length, long = n <= 7 ? 1 : 0, b = T.i === 0 ? 3000 : 250, f = b + 2300, up = f + (long ? 2900 : 1300), spin = up + 800, land = spin + (long ? 4300 : 3300), R = land + 650;
   return { b, face: b + 900, name: b + 1500, f, up, spin, land, R, ready: R + 2400, long };
 }
-function titleOf(st, x) { const q = x.q === undefined ? null : qAt(st, x.q); return { q, k: q ? q.k : 'zero', title: q ? (she(st, x.p) && q.f) || q.l : she(st, x.p) ? 'النجمة الغامضة 🕶️' : 'النجم الغامض 🕶️', text: q ? q.t : 'لم تكفِ الأسئلة لكشف السر' }; }
+function titleOf(st, x) { const q = x.q === undefined ? null : qAt(st, x.q); return { q, k: q ? q.k : 'zero', title: q ? (she(st, x.p) && q.f) || q.l : she(st, x.p) ? 'النجمة الغامضة 🕶️' : 'النجم الغامض 🕶️', text: q ? q.t : 'لم تكشف الدرجات سراً بعد' }; }
 function titleCard(st, x) {
   const c = titleOf(st, x), n = c.title.length;
   return '<div class="tc ' + c.k + '"><div class="top"></div>' + faceHtml(P(st, x.p)) + '<div class="nm">' + esc(P(st, x.p).name) + '</div><div class="tt" style="--z:' + (n < 16 ? 4.8 : n < 22 ? 3.9 : 3.1) + '">' + esc(c.title) + '</div><div class="qq">' + esc(c.text) + '</div>' + (c.q ? medal(x.s, c.k) : '') + '</div>';
