@@ -74,9 +74,8 @@ function scoreColor(score, kind) {
 const scoreHtml = (s, kind) => '<div class="score" style="--c:' + scoreColor(s, kind) + '">' + fmt(s) + '</div>';
 // قواعد قاعدة البيانات المنشورة تقبل من 1 إلى 10، فنحفظ المقياس 0–10 داخلها: 0 ← 1 و 10 ← 10
 const pack = v => Math.round((1 + v * .9) * 100) / 100, unpack = x => r1((x - 1) / .9);
-// وسام الدرجة الكبير: دائرة بلون الدرجة وحولها قوس يكتمل بقدرها
-const ARC = 289;
-const medal = (s, kind) => '<div class="medal' + (s === 10 ? ' ten' : '') + '" style="--c:' + scoreColor(s, kind) + '"><svg viewBox="0 0 100 100"><circle class="a" cx="50" cy="50" r="46"/><circle class="b" cx="50" cy="50" r="46" style="stroke-dashoffset:' + ARC * (1 - s / 10) + '"/></svg><span>' + fmt(s) + '</span></div>';
+// دائرة الدرجة الكبيرة
+const medal = (s, kind) => '<div class="medal' + (s === 10 ? ' ten' : '') + '" style="--c:' + scoreColor(s, kind) + '"><span>' + fmt(s) + '</span></div>';
 const okPhoto = p => typeof p === 'string' && /^data:image\/(jpeg|png|webp);base64,[A-Za-z0-9+/=]+$/.test(p);
 function faceHtml(p, cls) {
   p = p || {};
@@ -237,14 +236,16 @@ const SFX = ['join', 'pop', 'whoosh', 'drum', 'fart', 'cheer', 'violin', 'tick',
 const TRACKS = { lobby: .8, think: .62, final: .8 };
 const FART_AT = 6200, DRUM_AT = 2165;       // لحظة الظرطة، ولحظة ضربة الطبل الأخيرة داخل الملفين (بالمللي ثانية)
 const Snd = {
-  ctx: null, out: null, buf: {}, tr: {}, cur: null, muted: false,
+  ctx: null, out: null, sfx: null, buf: {}, tr: {}, cur: null, muted: false,
   unlock(muted) {
     this.muted = !!muted;
     if (this.ctx) { this.mute(this.muted); return; }
     const AC = window.AudioContext || window.webkitAudioContext; if (!AC) return;
     const c = this.ctx = new AC(); this.out = c.createGain(); this.out.gain.value = this.muted ? 0 : 1;
-    const lim = c.createDynamicsCompressor(); lim.threshold.value = -4; lim.ratio.value = 12; lim.knee.value = 3; lim.attack.value = .003;
-    this.out.connect(lim); lim.connect(c.destination);
+    this.out.connect(c.destination);
+    // المؤثرات وحدها تمر على محدِّد الصوت، والموسيقى في مسار مستقل فلا يخفضها أي مؤثر قوي
+    const lim = this.sfx = c.createDynamicsCompressor(), trim = c.createGain(); lim.threshold.value = -6; lim.ratio.value = 12; lim.knee.value = 3; lim.attack.value = .003; trim.gain.value = .8;
+    lim.connect(trim); trim.connect(this.out);
     if (c.state === 'suspended') c.resume();
     SFX.forEach(n => fetch('./snd-' + n + '.mp3').then(r => { if (!r.ok) throw 0; return r.arrayBuffer(); })
       .then(b => new Promise((ok, no) => c.decodeAudioData(b, ok, no))).then(b => { this.buf[n] = b; }).catch(() => console.warn('sound missing: ' + n)));
@@ -260,10 +261,8 @@ const Snd = {
   play(n, vol, from) {
     if (!this.ctx || !this.buf[n]) return;
     const s = this.ctx.createBufferSource(), g = this.ctx.createGain(); s.buffer = this.buf[n]; g.gain.value = vol === undefined ? 1 : vol;
-    s.connect(g); g.connect(this.out); if (from) s.start(0, from); else s.start(); return s;
+    s.connect(g); g.connect(this.sfx); if (from) s.start(0, from); else s.start(); return s;
   },
-  // خفض الموسيقى تحت لحظات التشويق ثم إعادتها
-  level(k, sec) { const m = this.tr[this.cur]; if (m) { const t = this.ctx.currentTime; m.g.gain.cancelScheduledValues(t); m.g.gain.setTargetAtTime(TRACKS[this.cur] * k, t, (sec || .6) / 3); } },
   music(n, fresh) {
     if (this.cur === n) return; const old = this.tr[this.cur], neu = this.tr[n]; this.cur = n;
     if (!this.ctx) return; const t = this.ctx.currentTime;
@@ -448,11 +447,11 @@ function tvReveal(el, st, T) {
   Snd.music(null);
   const q = qAt(st, T.q), res = T.res || [], M = revealTimes(st, T), W = res.filter(x => x.r === 1), O = res.filter(x => x.r > 1), k = O.length;
   const cols = k <= 4 ? 1 : k <= 10 ? 2 : 3, rows = Math.max(1, Math.ceil(k / cols)), h = Math.min(7.4, (25.4 - (rows - 1) * .9) / rows), wide = cols === 1 ? 54 : cols === 2 ? 86 : 94;
-  const qlen = q.t.length, tie = W.length, wl = W.map(w => P(st, w.p).name).join(' و').length, nf = Math.min(tie === 1 ? (wl > 12 ? 6 : 8) : 6, 200 / wl), ns = Math.max(2, Math.min(nf * .8, (52 - 10.4 * Math.min(tie, 3)) / (.45 * wl)));
+  const qlen = q.t.length, tie = W.length, wl = W.map(w => P(st, w.p).name).join(' و').length, nf = Math.min(tie === 1 ? (wl > 12 ? 7.2 : 9) : 7, 200 / wl), ns = Math.max(2, Math.min(nf * .7, (49.5 - 10.4 * Math.min(tie, 3)) / (.5 * wl))), ff = Math.min(19.5, 96 / Math.min(tie, 5) - 3.4);
   el.classList.add(M.neg ? 'neg' : 'pos');
   el.innerHTML = FULL + '<div class="wipe" id="wipe"></div><div class="stage"><div class="rq" id="rq" style="font-size:' + fit(q.t, 5.6) + '">' + esc(q.t) + '</div><div class="qtop" id="qt"><span style="font-size:' + (qlen < 45 ? 3.2 : qlen < 68 ? 2.8 : 2.2) + 'rem">' + esc(q.t) + '</span></div>' +
     '<div class="build" id="bld"><div class="roul" id="rl">' + alive(st).map(p => faceHtml(P(st, p))).join('') + '<div class="qm">؟</div></div><div class="t">والمركز الأول…</div></div>' +
-    (W.length ? '<div class="win" id="win" style="--nf:' + nf + 'rem;--ns:' + ns + 'rem"><div class="faces">' + W.slice(0, 5).map(w => '<div class="one">' + faceHtml(P(st, w.p)) + '</div>').join('') + '</div><div class="nm">' + W.map(w => esc(P(st, w.p).name)).join(' و') + '</div>' + medal(W[0].s, q.k) + '</div>'
+    (W.length ? '<div class="win" id="win" style="--nf:' + nf + 'rem;--ns:' + ns + 'rem;--ff:' + ff + 'rem"><div class="faces">' + W.slice(0, 5).map(w => '<div class="one">' + faceHtml(P(st, w.p)) + '</div>').join('') + '</div><div class="nm">' + W.map(w => esc(P(st, w.p).name)).join(' و') + '</div>' + medal(W[0].s, q.k) + '</div>'
       : '<div class="big" id="win" style="visibility:hidden"><div class="e">🤷</div><div class="t">لم يقيّم أحد هذا السؤال</div></div>') +
     '<div class="rest" id="rest" style="--h:' + h + 'rem;width:' + wide + 'rem;left:' + (100 - wide) / 2 + 'rem;top:28.6rem;grid-template-columns:repeat(' + cols + ',minmax(0,1fr));grid-template-rows:repeat(' + rows + ',' + h + 'rem)">' +
     O.map(x => '<div class="row"><div class="rk">' + x.r + '</div>' + faceHtml(P(st, x.p)) + '<div class="nm"' + (cols > 1 && P(st, x.p).name.length > 11 ? ' style="--k:.33"' : '') + '>' + esc(P(st, x.p).name) + '</div>' + scoreHtml(x.s, q.k) + '</div>').join('') + '</div></div>';
@@ -470,11 +469,11 @@ function tvReveal(el, st, T) {
   // في ملف الظرطة لحظة صمت قبلها: تتوقف الوجوه وتظهر علامة استفهام
   if (M.neg) atT(T.at + M.build + 5150, () => { spinning = false; rl.classList.add('hush'); });
   atT(T.at + M.win, late => {
-    spinning = false; bld.classList.remove('on'); $('wipe').classList.add('on'); win.classList.add('on'); if (late) return;
-    if (M.neg) { if (!calm) again(el.querySelector('.stage'), 'shake'); burst(['💨', '💩', '💨', '🤢', '💨', '🙈'], 11, 5.6, 37); }
+    spinning = false; bld.classList.remove('on'); $('wipe').classList.add('on'); win.classList.add('on'); $('qt').classList.add('small'); if (late) return;
+    if (M.neg) { burst(['💨', '🙈'], 4, 5.4, 34); }
     else { Snd.play('cheer'); confetti(85); burst(['🎉', '⭐', '👏'], 6, 5, 38); }
   });
-  if (O.length) atT(T.at + M.settle, () => { win.classList.add('settle'); $('wipe').classList.remove('on'); });
+  if (O.length) atT(T.at + M.settle, () => { win.classList.add('settle'); $('qt').classList.remove('small'); $('wipe').classList.remove('on'); });
   Array.from($('rest').children).forEach((r, i) => atT(T.at + M.first + i * M.gap, late => { r.classList.add('on'); if (!late) Snd.play('violin', .9); }));
 }
 // ----- الألقاب -----
@@ -518,7 +517,7 @@ function tvGala(el, st, T, L, n) {
   at(M.b - 100, () => beams(-62, 60)); at(M.b + 420, () => beams(-30, 26)); at(M.face - 60, () => beams(-46, 46));
   at(M.face, late => { $('gw').classList.add('on'); $('gn').classList.add('on'); if (!late) Snd.play('card', .8); });
   at(M.name, () => $('gnm').classList.add('on'));
-  at(M.f, late => { facts[0].classList.add('on'); Snd.level(.35, 1.2); if (!late) Snd.play('heart'); });
+  at(M.f, late => { facts[0].classList.add('on'); if (!late) Snd.play('heart'); });
   for (let t = M.f + 950; t < M.up + 300; t += 950) at(t, late => { if (!late) Snd.play('heart'); });
   if (M.long) at(M.f + 1250, () => facts[1].classList.add('on'));
   at(M.up, late => { $('gw').classList.add('up'); if (!late) Snd.play('whoosh', .7); });
@@ -530,22 +529,20 @@ function tvGala(el, st, T, L, n) {
     const step = () => { if (!s.isConnected) return; const k = Math.min(1, (now() - T0) / D), p = end * (1 - Math.pow(1 - k, 2.7)); put(p); const c0 = Math.round(p); if (c0 !== last) { last = c0; Snd.play('tick', .35 + .5 * k); }
       if (now() > swing && k < .8) { swing = now() + 620; beams(-46 + (Math.random() - .5) * 44, 46 + (Math.random() - .5) * 44); } if (k < 1) requestAnimationFrame(step); else $('gr').classList.add('land'); }; step();
   });
-  at(M.R - DRUM_AT, late => { if (!late) Snd.play('drum', .9); Snd.level(.12, .8); });
+  at(M.R - DRUM_AT, late => { if (!late) Snd.play('drum', .9); });
   at(M.land, () => { beams(-46, 46); el.classList.add('hush'); });
   at(M.R - 160, () => { $('gw').classList.add('gone'); $('gr').classList.add('gone'); });
   at(M.R, late => {
     el.classList.remove('hush'); el.classList.add('shown'); $('wipe').classList.add('on'); $('rays').classList.add('on'); $('gc').classList.add('on');
-    const m = $('gc').querySelector('.medal'); if (late) { Snd.level(1); return; }
+    const m = $('gc').querySelector('.medal'); if (late) return;
     again($('flash'), 'on'); Snd.play('impact'); if (m) { m.style.visibility = 'hidden'; wait(1050, () => { m.style.visibility = ''; again(m, 'stamp'); }); }
-    wait(500, () => { if (c.k === 'neg') { Snd.play('fart', .8, FART_AT / 1000 - .01); burst(['💨', '🙈', '💨'], 6, 4.6, 40); } else { Snd.play('cheer', .75); confetti(50); } });
+    wait(500, () => { if (c.k === 'neg') { Snd.play('fart', .8, FART_AT / 1000 - .01); burst(['💨'], 2, 4.6, 38); } else { Snd.play('cheer', .75); confetti(50); } });
   });
-  at(M.R + 3600, () => Snd.level(1, 2));
 }
 function tvGrid(el, st, T, L, n) {
   // أكبر مقاس للبطاقات يملأ الشاشة مهما كان العدد
   let w = 0, cols = 1; for (let c = 1; c <= n; c++) { const rows = Math.ceil(n / c), a = Math.min((93 - c * 1.6) / c, (43.5 / rows - 1.3) * 40 / 43.6, 27); if (a > w + .01 || (Math.abs(a - w) <= .01 && c * rows < cols * Math.ceil(n / cols))) { w = a; cols = c; } }
   el.innerHTML = FULL + '<div class="stage"><div class="ftitle on">ألقاب العائلة</div><div class="grid"><div class="deck" style="--u:' + w / 40 + 'rem;width:' + (cols * (w + 1.6) + .1) + 'rem">' + L.map(x => '<div class="gc">' + titleCard(st, x) + '</div>').join('') + '</div></div></div>';
-  Snd.level(1, .5);
   Array.from(el.querySelectorAll('.gc')).forEach((g, i) => atT(T.at + 300 + i * 170, late => { g.classList.add('on'); if (!late) Snd.play('pop', .7); }));
   atT(T.at + 500 + n * 170, late => { if (!late) { Snd.play('cheer', .9); confetti(90); } });
 }
