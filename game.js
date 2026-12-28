@@ -77,15 +77,6 @@ const pack = v => Math.round((1 + v * .9) * 100) / 100, unpack = x => r1((x - 1)
 // وسام الدرجة الكبير: دائرة بلون الدرجة وحولها قوس يكتمل بقدرها
 const ARC = 289;
 const medal = (s, kind) => '<div class="medal' + (s === 10 ? ' ten' : '') + '" style="--c:' + scoreColor(s, kind) + '"><svg viewBox="0 0 100 100"><circle class="a" cx="50" cy="50" r="46"/><circle class="b" cx="50" cy="50" r="46" style="stroke-dashoffset:' + ARC * (1 - s / 10) + '"/></svg><span>' + fmt(s) + '</span></div>';
-function countUp(m, s, kind, ms) {
-  if (!m) return; const n = m.querySelector('span'), b = m.querySelector('.b'), t0 = performance.now();
-  const step = t => {
-    const k = Math.min(1, Math.max(0, (t - t0) / ms)), v = k === 1 ? s : s * (1 - Math.pow(1 - k, 3.4));
-    n.textContent = fmt(v); m.style.setProperty('--c', scoreColor(v, kind)); b.style.strokeDashoffset = ARC * (1 - v / 10);
-    if (k < 1) { if (m.isConnected !== false) requestAnimationFrame(step); } else again(m, 'done');
-  };
-  step(t0); requestAnimationFrame(step);
-}
 const okPhoto = p => typeof p === 'string' && /^data:image\/(jpeg|png|webp);base64,[A-Za-z0-9+/=]+$/.test(p);
 function faceHtml(p, cls) {
   p = p || {};
@@ -98,6 +89,16 @@ const total = st => (st.qs || []).length;
 const alive = st => (st.roster || []).filter(p => p && st.players && st.players[p]);
 const doneCount = st => { const d = (st.done && st.done[st.turn.q]) || {}; return alive(st).filter(p => d[p]).length; };
 
+// بيانات ناقصة أو غريبة في القاعدة لا يجوز أن تعطل الشاشة
+function clean(st) {
+  if (!st || !st.turn) return st;
+  const ps = {}; Object.keys(st.players || {}).forEach(k => { const p = st.players[k]; if (/^p[a-z0-9]+$/.test(k) && p && typeof p.name === 'string' && p.name) ps[k] = p; }); st.players = ps;
+  const list = a => (Array.isArray(a) ? a : Object.keys(a || {}).map(k => a[k])).filter(Boolean), rows = a => list(a).map(x => ({ p: String(x.p), s: +x.s || 0, r: +x.r || 1 })), T = st.turn;
+  st.roster = list(st.roster); if (T.q !== undefined) T.q = +T.q || 0; if (T.res) T.res = rows(T.res);
+  if (T.phase === 'final') { T.i = +T.i || 0; T.L = list(T.L).filter(x => ps[x.p]).map(x => x.q === undefined ? { p: x.p } : { p: x.p, q: +x.q || 0, s: +x.s || 0 }); }
+  const res = {}; Object.keys(st.results || {}).forEach(k => { if (st.results[k]) res[k] = rows(st.results[k]); }); if (T.phase === 'reveal' && !T.back && T.res && !res[T.q]) res[T.q] = T.res; st.results = res;
+  return st;
+}
 function compute(answers, roster) {
   const res = [];
   roster.forEach(t => {
@@ -112,19 +113,19 @@ function compute(answers, roster) {
 }
 // لقب لكل شخص: أولاً من تصدّر سؤالاً، ثم أقرب سؤال له، ولا يتكرر اللقب
 function titles(st) {
-  const all = [];
-  Object.keys(st.results || {}).forEach(q => (st.results[q] || []).forEach(x => all.push({ p: x.p, s: x.s, r: x.r, q: +q })));
+  const all = [], here = alive(st);
+  Object.keys(st.results || {}).forEach(q => (st.results[q] || []).forEach(x => here.indexOf(x.p) >= 0 && all.push({ p: x.p, s: x.s, r: x.r, q: +q })));
   const got = {}, used = {};
   const give = list => list.forEach(x => { if (!got[x.p] && !used[x.q]) { got[x.p] = x; used[x.q] = 1; } });
   give(all.filter(x => x.r === 1).sort((a, b) => b.s - a.s));
   give(all.filter(x => x.r > 1).sort((a, b) => a.r - b.r || b.s - a.s));
   // التشويق يتصاعد: الأعلى درجة يأتي أخيراً
-  return alive(st).map(p => { const x = got[p]; return x ? { p, q: x.q, s: x.s } : { p }; }).sort((a, b) => (a.s === undefined ? -1 : a.s) - (b.s === undefined ? -1 : b.s));
+  return here.map(p => { const x = got[p]; return x ? { p, q: x.q, s: x.s } : { p }; }).sort((a, b) => (a.s === undefined ? -1 : a.s) - (b.s === undefined ? -1 : b.s));
 }
 // خلط الأسئلة دون أن يتتالى أكثر من سؤالين من النوع نفسه (ما أمكن)
 function shuffled() {
   const mix = a => { for (let i = a.length - 1; i > 0; i--) { const j = Math.floor(Math.random() * (i + 1)); const x = a[i]; a[i] = a[j]; a[j] = x; } return a; };
-  const pool = { neg: mix(QUESTIONS.filter(q => q.type === 'neg')), pos: mix(QUESTIONS.filter(q => q.type !== 'neg')) };
+  const pool = { neg: mix(QUESTIONS.filter(q => q && q.text && q.type === 'neg')), pos: mix(QUESTIONS.filter(q => q && q.text && q.type !== 'neg')) };
   const out = [];
   while (pool.neg.length || pool.pos.length) {
     let k = Math.random() * (pool.neg.length + pool.pos.length) < pool.neg.length ? 'neg' : 'pos';
@@ -132,7 +133,7 @@ function shuffled() {
     if (n > 1 && out[n - 1].k === k && out[n - 2].k === k && pool[o].length) k = o;
     if (pool[o].length > 2 * (pool[k].length + 1)) k = o;
     if (!pool[k].length) k = o;
-    const q = pool[k].pop(); out.push({ t: q.text, k, l: q.title });
+    const q = pool[k].pop(); out.push({ t: String(q.text || ''), k, l: String(q.title || 'صاحب المركز الأول') });
   }
   return out;
 }
@@ -147,15 +148,17 @@ function turnTx(code, fn) {
   return runTransaction(R('rooms/' + code + '/turn'), cur => (cur === null ? null : fn(cur)), { applyLocally: false });
 }
 async function startGame(code) {
-  const st = (await get(R('rooms/' + code))).val(); if (!st) return;
+  const st = clean((await get(R('rooms/' + code))).val()); if (!st || !st.turn || st.turn.phase !== 'lobby') return;
   const ids = Object.keys(st.players || {}).sort((a, b) => (st.players[a].joined || 0) - (st.players[b].joined || 0));
   if (ids.length < 2) { toast('يلزم شخصان على الأقل للبدء'); return; }
+  const lock = await runTransaction(R('rooms/' + code + '/starting'), c => (c && now() - c < 5000 ? undefined : now()), { applyLocally: false }); if (!lock.committed) return;
   const qs = shuffled(), base = 'rooms/' + code + '/', up = {};
   up[base + 'roster'] = ids; up[base + 'qs'] = qs; up[base + 'results'] = null; up[base + 'done'] = null;
   up['answers/' + code] = null; up['live/' + code] = null;
   await update(ref(db), up);
   await turnTx(code, cur => cur.phase === 'lobby' ? newQuestion(st, 0) : undefined);
 }
+const run = p => Promise.resolve(p).catch(e => { console.error(e); toast('تعذر تنفيذ الأمر، تحقق من الاتصال'); });
 const busy = {};
 async function reveal(code, st) {
   const q = st.turn.q, key = code + q; if (busy[key]) return; busy[key] = 1;
@@ -182,10 +185,11 @@ async function advance(code, st, phase) {
   const q = st.turn.q, last = q + 1 >= total(st);
   await turnTx(code, cur => (cur.phase === phase && cur.q === q && !cur.paused && !cur.back) ? (last ? finale(st) : newQuestion(st, q + 1)) : undefined);
 }
-const skip = (code, st) => advance(code, st, 'question');
+const forget = (code, st) => (st.turn.phase === 'question' ? remove(R('answers/' + code + '/' + st.turn.q)) : null);
+const skip = (code, st) => advance(code, st, 'question').then(() => forget(code, st));
 // الختام: i هو رقم صاحب اللقب الحالي، وحين يساوي عددهم تظهر كل البطاقات معاً
 const finale = st => ({ phase: 'final', i: 0, at: now() + LEAD, L: titles(st) });
-const endNow = (code, st) => turnTx(code, cur => cur.phase === 'question' || cur.phase === 'reveal' ? finale(st) : undefined);
+const endNow = (code, st) => turnTx(code, cur => cur.phase === 'question' || cur.phase === 'reveal' ? finale(st) : undefined).then(() => forget(code, st));
 const nextTitle = (code, st) => { const i = st.turn.i; return turnTx(code, cur => cur.phase === 'final' && cur.i === i && i < (cur.L || []).length ? Object.assign({}, cur, { i: i + 1, at: now() + LEAD }) : undefined); };
 const allTitles = code => turnTx(code, cur => cur.phase === 'final' && cur.i < (cur.L || []).length ? Object.assign({}, cur, { i: cur.L.length, at: now() + LEAD }) : undefined);
 const comeBack = b => { const t = Object.assign({}, b, { at: b.phase === 'question' ? now() + LEAD : now() - 1e7 }); delete t.rem; if (b.rem) t.end = t.at + b.rem; return t; };
@@ -205,7 +209,7 @@ const resume = code => turnTx(code, cur => {
 });
 async function toLobby(code) {
   const b = 'rooms/' + code + '/', up = {};
-  up[b + 'turn'] = { phase: 'lobby', at: now() }; ['roster', 'qs', 'results', 'done'].forEach(k => { up[b + k] = null; });
+  up[b + 'turn'] = { phase: 'lobby', at: now() }; ['roster', 'qs', 'results', 'done', 'starting'].forEach(k => { up[b + k] = null; });
   up['answers/' + code] = null; up['live/' + code] = null; await update(ref(db), up);
 }
 async function wipeRoom(code) { const up = {}; ['rooms/', 'answers/', 'live/'].forEach(k => { up[k + code] = null; }); await update(ref(db), up); }
@@ -221,8 +225,8 @@ function watchdog(code, getSt, amI) {
     const st = getSt(); if (!st || !st.turn || !amI(st)) return;
     const T = st.turn, n = alive(st).length;
     if (T.phase !== 'question' || T.paused || now() < T.at || !n) { fullAt = 0; return; }
-    if (doneCount(st) >= n) { if (!fullAt) fullAt = Date.now(); if (Date.now() - fullAt > 900) reveal(code, st); } else fullAt = 0;
-    if (T.end && now() > T.end + 1800) reveal(code, st);
+    if (doneCount(st) >= n) { if (!fullAt) fullAt = Date.now(); if (Date.now() - fullAt > 900) reveal(code, st).catch(console.error); } else fullAt = 0;
+    if (T.end && now() > T.end + 1800) reveal(code, st).catch(console.error);
   }, 300);
 }
 
@@ -260,12 +264,12 @@ const Snd = {
   },
   // خفض الموسيقى تحت لحظات التشويق ثم إعادتها
   level(k, sec) { const m = this.tr[this.cur]; if (m) { const t = this.ctx.currentTime; m.g.gain.cancelScheduledValues(t); m.g.gain.setTargetAtTime(TRACKS[this.cur] * k, t, (sec || .6) / 3); } },
-  music(n) {
+  music(n, fresh) {
     if (this.cur === n) return; const old = this.tr[this.cur], neu = this.tr[n]; this.cur = n;
     if (!this.ctx) return; const t = this.ctx.currentTime;
     if (old) { old.g.gain.cancelScheduledValues(t); old.g.gain.setTargetAtTime(0, t, .18); setTimeout(() => { if (this.tr[this.cur] !== old) old.el.pause(); }, 900); }
     if (neu) {
-      if (n === 'final') neu.el.currentTime = 0;                         // أغنية الختام من أولها، والبقية تكمل من حيث توقفت
+      if (n !== 'think' || fresh) try { neu.el.currentTime = 0; } catch (e) {}   // تبدأ من أولها كل مرة، إلا موسيقى التفكير فتكمل بين الأسئلة
       const p = neu.el.play(); if (p) p.catch(() => {});
       neu.g.gain.cancelScheduledValues(t); neu.g.gain.setTargetAtTime(TRACKS[n], t + .15, .35);
     }
@@ -310,13 +314,20 @@ function burst(list, n, size, spread) {
       { duration: 1900 + Math.random() * 1500, delay: Math.random() * 350, easing: 'cubic-bezier(.1,.7,.3,1)', fill: 'both' }).onfinish = () => e.remove();
   }
 }
+// تفاعلات الهواتف: إيموجي متحركة (Noto Emoji Animation من Google، رخصة CC BY 4.0)
+const REACT = { '😂': 'laugh', '💀': 'skull', '🔥': 'fire', '👏': 'clap' };
+const preload = () => Object.keys(REACT).forEach(k => { const i = new Image(); i.src = './emo-' + REACT[k] + '.webp'; });
+let flying = 0, lane = 0;
+const LANES = [3, 84, 14, 73, 8, 79, 19, 68];   // على الجانبين حتى لا تغطي الاسم والدرجة
 function floatReaction(e, name) {
-  if ($fly.childElementCount > 60) return;
-  const d = document.createElement('div'); d.textContent = e; const s = document.createElement('small'); s.textContent = name; d.appendChild(s);
-  d.style.cssText = 'bottom:0;left:' + (6 + Math.random() * 84) + '%;font-size:6.5rem'; $fly.appendChild(d);
-  const w = (Math.random() - .5) * 12;
-  d.animate([{ transform: 'translate(0,100%) scale(.4)', opacity: 0 }, { transform: 'translate(' + w * .3 + 'rem,-6rem) scale(1.1)', opacity: 1, offset: .14 }, { transform: 'translate(' + -w * .5 + 'rem,-26rem)', opacity: 1, offset: .7 }, { transform: 'translate(' + w + 'rem,-42rem)', opacity: 0 }],
-    { duration: 3600, easing: 'ease-out', fill: 'both' }).onfinish = () => d.remove();
+  if (flying > 22) return; flying++;
+  const d = document.createElement('div'), im = new Image(), s = document.createElement('small'); im.alt = e; im.className = 'emo'; im.src = './emo-' + REACT[e] + '.webp'; im.onerror = () => { im.replaceWith(document.createTextNode(e)); };
+  s.textContent = String(name || '').slice(0, 20); d.appendChild(im); d.appendChild(s);
+  d.style.cssText = 'bottom:0;left:' + LANES[lane++ % LANES.length] + '%;font-size:9rem'; $fly.appendChild(d);
+  const w = (Math.random() < .5 ? -1 : 1) * (1.5 + Math.random() * 2.5), X = (x, y, k, r) => 'translate(' + x + 'rem,' + y + 'rem) scale(' + k + ') rotate(' + r + 'deg)';
+  const end = () => { d.remove(); flying--; };
+  const an = d.animate([{ transform: X(0, 14, .3, 0), opacity: 0 }, { transform: X(0, -5, 1.18, -7), opacity: 1, offset: .1 }, { transform: X(0, -3, 1, 0), offset: .17 }, { transform: X(w, -13, 1, 7), offset: .4 }, { transform: X(-w, -23, 1, -7), offset: .63 }, { transform: X(w * .7, -32, 1, 5), opacity: 1, offset: .84 }, { transform: X(0, -40, .7, 0), opacity: 0 }],
+    { duration: 5200, easing: 'linear', fill: 'both' }); an.onfinish = an.oncancel = end;
 }
 const again = (el, c) => { if (!el) return; el.classList.remove(c); void el.offsetWidth; el.classList.add(c); };
 
@@ -332,18 +343,18 @@ const atT = (T, fn) => { const d = T - now(); if (d < -400) fn(true); else wait(
 const fit = (t, a) => { const n = t.length; return (n < 34 ? a : n < 55 ? a * .86 : n < 85 ? a * .74 : n < 130 ? a * .6 : a * .48) + 'rem'; };
 
 function runTV(code) {
-  tv.code = code; document.title = 'شاشة العرض'; tvUnits(); addEventListener('resize', tvUnits); keepAwake();
+  tv.code = code; document.title = 'شاشة العرض'; tvUnits(); addEventListener('resize', tvUnits); keepAwake(); preload();
   $app.innerHTML = '<div class="tv" id="tv"></div><div class="tv-ctl show" id="ctl"></div>';
   history.replaceState(null, '', location.pathname + '?tv=' + code);
-  let hide; const wake = () => { $('ctl').classList.add('show'); document.body.style.cursor = ''; clearTimeout(hide); hide = setTimeout(() => { $('ctl').classList.remove('show'); document.body.style.cursor = 'none'; }, 3500); };
+  let hide; const wake = () => { if (!$('ctl')) return; $('ctl').classList.add('show'); document.body.style.cursor = ''; clearTimeout(hide); hide = setTimeout(() => { if ($('ctl')) $('ctl').classList.remove('show'); document.body.style.cursor = 'none'; }, 3500); };
   addEventListener('mousemove', wake); addEventListener('keydown', wake); wake();
   addEventListener('keydown', e => {
-    const T = tv.st && tv.st.turn; if (!T) return;
+    const T = tv.st && tv.st.turn; if (!T || e.repeat || e.ctrlKey || e.metaKey) return;
     if (e.code === 'Space' || e.key === 'Enter' || e.key === 'ArrowLeft') { if (document.activeElement && document.activeElement.tagName === 'BUTTON' && e.key !== 'ArrowLeft') return; e.preventDefault(); tvMain(); }
-    if (e.code === 'KeyM') tvMute(); if (e.code === 'KeyF') tvFull(); if (e.code === 'KeyP') T.paused ? resume(code) : pause(code);
+    if (e.code === 'KeyM') tvMute(); if (e.code === 'KeyF') tvFull(); if (e.code === 'KeyP') run(T.paused ? resume(code) : pause(code));
   });
-  onValue(R('rooms/' + code), s => { tv.st = s.val(); renderTV(); }, dbErr);
-  onChildAdded(query(R('live/' + code), limitToLast(8)), s => { const v = s.val(); if (v && v.t > now() - 3500 && ['😂', '💀', '🔥', '👏'].indexOf(v.e) >= 0) floatReaction(v.e, v.n); }, () => {});
+  onValue(R('rooms/' + code), s => { tv.st = clean(s.val()); renderTV(); }, dbErr);
+  onChildAdded(query(R('live/' + code), limitToLast(8)), s => { const v = s.val(); if (v && v.t > now() - 3500 && REACT[v.e]) floatReaction(v.e, v.n); }, () => {});
   watchdog(code, () => tv.st, () => true);
   setInterval(tvClock, 200);
 }
@@ -355,22 +366,27 @@ function tvMute() { Snd.unlock(!Snd.muted); Snd.mute(Snd.muted); tvCtl(); }
 function tvFull() { const d = document, e = d.documentElement; if (d.fullscreenElement || d.webkitFullscreenElement) (d.exitFullscreen || d.webkitExitFullscreen).call(d); else { const f = e.requestFullscreen || e.webkitRequestFullscreen; if (f) f.call(e); } }
 function tvMain() {
   const st = tv.st, T = st.turn;
-  if (T.paused) resume(tv.code); else if (T.phase === 'lobby') startGame(tv.code); else if (T.phase === 'reveal' && now() > T.at + revealTimes(st, T).hint) goNext(tv.code, st);
-  else if (T.phase === 'final' && T.i < (T.L || []).length && now() > T.at + galaTimes(T).ready) nextTitle(tv.code, st);
+  if (T.paused) run(resume(tv.code)); else if (T.phase === 'lobby') run(startGame(tv.code)); else if (T.phase === 'reveal' && now() > T.at + revealTimes(st, T).hint) run(goNext(tv.code, st));
+  else if (T.phase === 'final' && T.i < (T.L || []).length && now() > T.at + galaTimes(T).ready) run(nextTitle(tv.code, st));
 }
 function tvCtl() {
   const c = $('ctl'), T = tv.st && tv.st.turn; if (!c || !T) return;
-  const main = T.paused ? 'متابعة' : T.phase === 'lobby' ? 'ابدأ اللعبة' : T.phase === 'reveal' ? 'التالي' : T.phase === 'question' ? 'كشف الآن' : T.phase === 'final' && T.i < (T.L || []).length ? 'اللقب التالي' : '';
+  const main = T.paused ? 'متابعة' : T.phase === 'lobby' ? 'ابدأ اللعبة' : T.phase === 'reveal' ? 'التالي' : T.phase === 'question' ? 'كشف الآن' : T.phase === 'final' ? (T.i < (T.L || []).length ? 'اللقب التالي' : 'لعبة جديدة') : '';
   c.innerHTML = '<button id="cM">' + (Snd.muted ? '🔇 تشغيل الصوت' : '🔊 كتم') + '</button><button id="cF">ملء الشاشة</button>' + (main ? '<button id="cN" style="background:var(--green)">' + main + '</button>' : '');
   $('cM').onclick = tvMute; $('cF').onclick = tvFull;
-  if (main) $('cN').onclick = () => { if (T.phase === 'question' && !T.paused) { if (confirm('كشف النتيجة دون انتظار الباقين؟')) reveal(tv.code, tv.st); } else tvMain(); };
+  if (!main) return; const ask = !T.paused && (T.phase === 'question' || (T.phase === 'final' && T.i >= (T.L || []).length)); let sure = false;
+  $('cN').onclick = () => {
+    if (!ask) return tvMain();
+    if (!sure) { sure = true; $('cN').textContent = 'اضغط مرة أخرى للتأكيد'; setTimeout(() => { sure = false; if ($('cN')) $('cN').textContent = main; }, 3500); return; }
+    run(T.phase === 'question' ? reveal(tv.code, tv.st) : toLobby(tv.code));
+  };
 }
 function renderTV() {
   const st = tv.st, el = $('tv'); if (!el) return;
   if (!st || !st.turn) { tv.timers.forEach(clearTimeout); tv.key = 'gone'; Snd.music(null); el.innerHTML = FULL + '<div class="stage"><div class="big"><div class="t">انتهت هذه الغرفة</div><div class="s">افتح الرابط من جديد لإنشاء غرفة أخرى</div></div></div>'; $('ctl').innerHTML = ''; return; }
   const T = st.turn, key = [T.phase, T.q, T.i, T.at, T.paused ? 1 : 0].join('|');
   if (key !== tv.key) {
-    tv.key = key; tv.timers.forEach(clearTimeout); tv.timers = []; tv.n = -1; tv.sec = null; $fly.innerHTML = ''; bits = [];
+    tv.key = key; tv.timers.forEach(clearTimeout); tv.timers = []; tv.n = -1; tv.sec = null; Array.from($fly.children).forEach(e => { if (!e.querySelector || !e.querySelector('small')) e.remove(); }); bits = [];
     el.className = 'tv';
     if (T.paused) tvPause(el); else ({ lobby: tvLobby, question: tvQuestion, reveal: tvReveal, final: tvFinal })[T.phase](el, st, T);
     tvCtl();
@@ -410,7 +426,7 @@ function tvQuestion(el, st, T) {
   el.innerHTML = FULL + '<div class="qbar" id="qbar" style="transform:scaleX(' + T.q / N + ')"></div>' + pinHtml() + '<div class="stage" id="stg" style="visibility:hidden"><div class="qno">السؤال ' + (T.q + 1) + ' من ' + N + '</div><div class="qcard" style="font-size:' + fit(q.t, 5.6) + '">' + esc(q.t) + '</div>' +
     '<div class="qfoot">' + (T.end ? '<div class="clock" id="clk"></div>' : '') + '<div class="count"><b id="cn">0</b>من <span id="ct"></span> أنهَوا التقييم</div></div></div>';
   if (T.q === 0 && now() < T.at + 300) Snd.play('start');
-  atT(T.at, late => { const s = $('stg'); if (!s) return; s.style.visibility = ''; if (!late) s.querySelector('.qcard').classList.add('go'); if (!late) Snd.play('whoosh'); $('qbar').style.transform = 'scaleX(' + (T.q + 1) / N + ')'; Snd.music('think'); });
+  atT(T.at, late => { const s = $('stg'); if (!s) return; s.style.visibility = ''; if (!late) s.querySelector('.qcard').classList.add('go'); if (!late) Snd.play('whoosh'); $('qbar').style.transform = 'scaleX(' + (T.q + 1) / N + ')'; Snd.music('think', T.q === 0); });
 }
 function tvCount(st) {
   const e = $('cn'); if (!e) return; const n = doneCount(st); $('ct').textContent = alive(st).length;
@@ -432,11 +448,11 @@ function tvReveal(el, st, T) {
   Snd.music(null);
   const q = qAt(st, T.q), res = T.res || [], M = revealTimes(st, T), W = res.filter(x => x.r === 1), O = res.filter(x => x.r > 1), k = O.length;
   const cols = k <= 4 ? 1 : k <= 10 ? 2 : 3, rows = Math.max(1, Math.ceil(k / cols)), h = Math.min(7.4, (25.4 - (rows - 1) * .9) / rows), wide = cols === 1 ? 54 : cols === 2 ? 86 : 94;
-  const qlen = q.t.length;
+  const qlen = q.t.length, tie = W.length, wl = W.map(w => P(st, w.p).name).join(' و').length, nf = Math.min(tie === 1 ? (wl > 12 ? 6 : 8) : 6, 200 / wl), ns = Math.max(2, Math.min(nf * .8, (52 - 10.4 * Math.min(tie, 3)) / (.45 * wl)));
   el.classList.add(M.neg ? 'neg' : 'pos');
   el.innerHTML = FULL + '<div class="wipe" id="wipe"></div><div class="stage"><div class="rq" id="rq" style="font-size:' + fit(q.t, 5.6) + '">' + esc(q.t) + '</div><div class="qtop" id="qt"><span style="font-size:' + (qlen < 45 ? 3.2 : qlen < 68 ? 2.8 : 2.2) + 'rem">' + esc(q.t) + '</span></div>' +
     '<div class="build" id="bld"><div class="roul" id="rl">' + alive(st).map(p => faceHtml(P(st, p))).join('') + '<div class="qm">؟</div></div><div class="t">والمركز الأول…</div></div>' +
-    (W.length ? '<div class="win" id="win" style="--nf:' + (W.length > 3 ? 4 : W.length > 1 ? 5.4 : P(st, W[0].p).name.length > 12 ? 6 : 8) + 'rem"><div class="faces">' + W.slice(0, 5).map(w => '<div class="one">' + faceHtml(P(st, w.p)) + '</div>').join('') + '</div><div class="nm">' + W.map(w => esc(P(st, w.p).name)).join(' و') + '</div>' + medal(W[0].s, q.k) + '</div>'
+    (W.length ? '<div class="win" id="win" style="--nf:' + nf + 'rem;--ns:' + ns + 'rem"><div class="faces">' + W.slice(0, 5).map(w => '<div class="one">' + faceHtml(P(st, w.p)) + '</div>').join('') + '</div><div class="nm">' + W.map(w => esc(P(st, w.p).name)).join(' و') + '</div>' + medal(W[0].s, q.k) + '</div>'
       : '<div class="big" id="win" style="visibility:hidden"><div class="e">🤷</div><div class="t">لم يقيّم أحد هذا السؤال</div></div>') +
     '<div class="rest" id="rest" style="--h:' + h + 'rem;width:' + wide + 'rem;left:' + (100 - wide) / 2 + 'rem;top:28.6rem;grid-template-columns:repeat(' + cols + ',minmax(0,1fr));grid-template-rows:repeat(' + rows + ',' + h + 'rem)">' +
     O.map(x => '<div class="row"><div class="rk">' + x.r + '</div>' + faceHtml(P(st, x.p)) + '<div class="nm"' + (cols > 1 && P(st, x.p).name.length > 11 ? ' style="--k:.33"' : '') + '>' + esc(P(st, x.p).name) + '</div>' + scoreHtml(x.s, q.k) + '</div>').join('') + '</div></div>';
@@ -445,16 +461,16 @@ function tvReveal(el, st, T) {
   atT(T.at, late => { rq.classList.add('zoom'); if (!late) Snd.play('whoosh'); });
   atT(T.at + 1700, () => { rq.classList.remove('zoom'); rq.classList.add('up'); $('qt').classList.add('on'); });
   if (!W.length) { atT(T.at + M.win, () => { win.style.visibility = ''; }); return; }
-  let spinning = true, clip = null;
+  let spinning = true;
   atT(T.at + M.build, late => {
-    if (late) return; bld.classList.add('on'); clip = Snd.play(M.neg ? 'fart' : 'drum');
+    if (late) return; bld.classList.add('on'); Snd.play(M.neg ? 'fart' : 'drum');
     const F = Array.from(rl.querySelectorAll('.face')); let i = Math.floor(Math.random() * F.length);
     const spin = () => { if (!spinning) return; F.forEach(f => f.classList.remove('on')); F[i % F.length].classList.add('on'); i++; wait(M.neg ? 190 - Math.min(110, i * 3) : 95, spin); }; spin();
   });
   // في ملف الظرطة لحظة صمت قبلها: تتوقف الوجوه وتظهر علامة استفهام
   if (M.neg) atT(T.at + M.build + 5150, () => { spinning = false; rl.classList.add('hush'); });
   atT(T.at + M.win, late => {
-    spinning = false; bld.classList.remove('on'); $('wipe').classList.add('on'); win.classList.add('on'); if (late) return; countUp(win.querySelector('.medal'), W[0].s, q.k, 1700);
+    spinning = false; bld.classList.remove('on'); $('wipe').classList.add('on'); win.classList.add('on'); if (late) return;
     if (M.neg) { if (!calm) again(el.querySelector('.stage'), 'shake'); burst(['💨', '💩', '💨', '🤢', '💨', '🙈'], 11, 5.6, 37); }
     else { Snd.play('cheer'); confetti(85); burst(['🎉', '⭐', '👏'], 6, 5, 38); }
   });
@@ -520,7 +536,7 @@ function tvGala(el, st, T, L, n) {
   at(M.R, late => {
     el.classList.remove('hush'); el.classList.add('shown'); $('wipe').classList.add('on'); $('rays').classList.add('on'); $('gc').classList.add('on');
     const m = $('gc').querySelector('.medal'); if (late) { Snd.level(1); return; }
-    again($('flash'), 'on'); Snd.play('impact'); if (m) { m.style.visibility = 'hidden'; wait(1050, () => { m.style.visibility = ''; again(m, 'stamp'); countUp(m, x.s, c.k, 1500); }); }
+    again($('flash'), 'on'); Snd.play('impact'); if (m) { m.style.visibility = 'hidden'; wait(1050, () => { m.style.visibility = ''; again(m, 'stamp'); }); }
     wait(500, () => { if (c.k === 'neg') { Snd.play('fart', .8, FART_AT / 1000 - .01); burst(['💨', '🙈', '💨'], 6, 4.6, 40); } else { Snd.play('cheer', .75); confetti(50); } });
   });
   at(M.R + 3600, () => Snd.level(1, 2));
@@ -542,7 +558,7 @@ function pidFor(code) { const k = 'fr_pid_' + code; let v = store.get(k); if (!v
 
 function home() {
   $app.innerHTML = '<div class="ph"><div class="mid"><h1>تقييم العائلة</h1><p>كل شخص يقيّم من هاتفه، والنتائج تُكشف على الشاشة الكبيرة</p>' +
-    '<button class="btn green" id="a">انضمام من الهاتف</button><button class="btn" id="b">شاشة عرض جديدة</button><button class="btn dark" id="c">شاشة إضافية لغرفة مفتوحة</button></div></div>';
+    '<button class="btn green" id="a">انضمام من الهاتف</button><button class="btn" id="b">شاشة عرض جديدة</button><button class="btn dark" id="c">شاشة إضافية لغرفة مفتوحة</button><p style="font-size:12px;opacity:.6">الإيموجي المتحركة: Noto Emoji Animation من Google (CC BY 4.0)</p></div></div>';
   $('a').onclick = () => join('');
   $('b').onclick = async () => {
     Snd.unlock(false); $('b').disabled = true;
@@ -624,15 +640,15 @@ function join(code, err) {
     $('g').disabled = true;
     try {
       const st = (await get(R('rooms/' + c))).val(); if (!st || !st.turn) return E('لا توجد غرفة بهذا الرمز');
-      const ps = st.players || {}, pid = pidFor(c);
-      if (Object.keys(ps).some(k => k !== pid && ps[k].name === name)) return E('هذا الاسم مستخدم، اختر اسماً آخر');
+      const ps = clean(st).players; let pid = pidFor(c); const twin = Object.keys(ps).filter(k => k !== pid && ps[k].name === name)[0];
+      if (twin) { if (!confirm('«' + name + '» موجود في الغرفة. هل هو أنت وتريد العودة إلى مكانك؟')) return E('هذا الاسم مستخدم، اختر اسماً آخر'); pid = twin; store.set('fr_pid_' + c, pid); }
       const old = ps[pid], taken = Object.keys(ps).map(k => ps[k].emoji), cols = Object.keys(ps).map(k => ps[k].color);
       let color = COLORS.findIndex((x, i) => cols.indexOf(i) < 0); if (color < 0) color = Math.floor(Math.random() * COLORS.length);
       const free = EMOJIS.filter(x => taken.indexOf(x) < 0);
       const rec = old ? { name, emoji: old.emoji, color: old.color, joined: old.joined } : { name, emoji: free.length ? free[Math.floor(Math.random() * free.length)] : '🙂', color, joined: serverTimestamp() };
-      if (me.photo) rec.photo = me.photo;
+      if (me.photo) rec.photo = me.photo; else if (twin && okPhoto(old && old.photo)) rec.photo = old.photo;
       await set(R('rooms/' + c + '/players/' + pid), rec);
-      await runTransaction(R('rooms/' + c + '/hostPid'), h => h || pid);
+      await runTransaction(R('rooms/' + c + '/hostPid'), h => (h && ps[h] ? h : pid));
       store.set('fr_name', name); history.replaceState(null, '', location.pathname + '?room=' + c); runPhone(c, pid);
     } catch (x) { console.error(x); if (String(x).toLowerCase().indexOf('permission') >= 0) dbErr(x); else E('تعذر الاتصال، حاول مرة أخرى'); }
   };
@@ -640,12 +656,12 @@ function join(code, err) {
 
 function runPhone(code, pid) {
   ph.code = code; ph.pid = pid; keepAwake();
-  onValue(R('rooms/' + code), s => { ph.st = s.val(); renderPhone(); if ($('sheet')) hostSheet(); }, dbErr);
+  onValue(R('rooms/' + code), s => { ph.st = clean(s.val()); renderPhone(); if ($('sheet')) hostSheet(); }, dbErr);
   watchdog(code, () => ph.st, st => st.hostPid === pid);
   setInterval(phoneTick, 250);
 }
 function bar(st, extra) {
-  const me = P(st, ph.pid), T = st.turn;
+  const me = P(st, ph.pid);
   return '<div class="ph-bar">' + faceHtml(me) + '<div class="who">' + esc(me.name) + '</div>' + (extra || '') + (st.hostPid === ph.pid ? '<button class="gear" id="gear">⚙️ المضيف</button>' : '') + '</div>';
 }
 function put(html) { $app.innerHTML = '<div class="ph">' + html + '</div>'; const g = $('gear'); if (g) g.onclick = hostSheet; }
@@ -656,21 +672,22 @@ function renderPhone() {
   const once = (k, fn) => { if (ph.key !== k) { ph.key = k; fn(); } };
   if (!st || !st.turn) { closeSheet(); return once('gone', () => { put(mid('👋', 'انتهت هذه الغرفة', 'شكراً لمشاركتك')); }); }
   if (!st.players || !st.players[pid]) { closeSheet(); return once('out', () => { put(mid('🚪', 'لست في هذه الغرفة', '', '<button class="btn green" id="rj">الانضمام من جديد</button>')); $('rj').onclick = () => location.reload(); }); }
-  const T = st.turn, host = st.hostPid === pid, h = host ? 'h' : '', me = P(st, pid);
+  const T = st.turn, host = st.hostPid === pid, h = host ? 'h' : '';
+  if (T.phase !== 'lobby' && $('pv')) closeSheet();
   if (T.phase === 'lobby') { ph.draft = {}; ph.sent = {}; ph.edit = -1; ph.key = 'lobby'; return phoneLobby(st, host); }
-  if (T.paused) return once('pause' + h, () => { put(bar(st) + mid('☕', 'استراحة قصيرة', host ? '' : 'نكمل حين يضغط المضيف «متابعة»', host ? '<button class="btn green" id="go">متابعة اللعبة</button>' : '')); if (host) $('go').onclick = () => resume(code); });
+  if (T.paused) return once('pause' + h, () => { put(bar(st) + mid('☕', 'استراحة قصيرة', host ? '' : 'نكمل حين يضغط المضيف «متابعة»', host ? '<button class="btn green" id="go">متابعة اللعبة</button>' : '')); if (host) $('go').onclick = () => run(resume(code)); });
   if (T.phase === 'final') return once('final' + T.i + '|' + T.at + h, () => {
     const L = T.L || [], n = L.length, more = T.i < n, mineNow = more && L[T.i].p === pid;
     put(bar(st, more ? '<span class="pill num">' + (T.i + 1) + ' / ' + n + '</span>' : '') + mid(mineNow ? '🔦' : '🏆', mineNow ? 'الأضواء عليك الآن!' : more ? 'انظر إلى الشاشة' : 'هذه ألقاب العائلة', '', reactHtml() +
       (!host ? '' : more ? '<button class="btn green" id="nx" disabled>' + (T.i + 1 < n ? 'اللقب التالي' : 'عرض كل البطاقات') + '</button>' : '<button class="btn green" id="ng">لعبة جديدة بنفس الأشخاص</button><button class="btn red" id="wr">إنهاء وحذف بيانات الغرفة</button>'))); bindReacts();
     if (!host) return;
-    if (more) { ph.nextAt = T.at + galaTimes(T).ready; $('nx').onclick = () => { $('nx').disabled = true; ph.nextAt = Infinity; nextTitle(code, ph.st); }; return; }
-    $('ng').onclick = () => { if (confirm('العودة إلى شاشة الانتظار لبدء لعبة جديدة؟')) toLobby(code); }; $('wr').onclick = () => { if (confirm('ستُحذف الصور والأسماء والنتائج نهائياً. متابعة؟')) wipeRoom(code); };
+    if (more) { ph.nextAt = T.at + galaTimes(T).ready; $('nx').onclick = () => { $('nx').disabled = true; ph.nextAt = T.at + galaTimes(T).ready + 4000; run(nextTitle(code, ph.st)); }; return; }
+    $('ng').onclick = () => { if (confirm('العودة إلى شاشة الانتظار لبدء لعبة جديدة؟')) run(toLobby(code)); }; $('wr').onclick = () => { if (confirm('ستُحذف الصور والأسماء والنتائج نهائياً. متابعة؟')) run(wipeRoom(code)); };
   });
   if (T.phase === 'reveal') return once('rev' + T.q + T.at + h, () => {
     const lbl = T.back ? 'رجوع إلى حيث كنا' : T.q + 1 >= total(st) ? 'عرض الألقاب' : 'السؤال التالي';
     put(bar(st, '<span class="pill num">' + (T.q + 1) + ' / ' + total(st) + '</span>') + mid('📺', 'انظر إلى الشاشة', '', reactHtml() + (host ? '<button class="btn green" id="nx" disabled>' + lbl + '</button>' : ''))); bindReacts();
-    if (host) { ph.nextAt = T.at + (T.back ? 800 : Math.min(revealTimes(st, T).win + 1500, revealTimes(st, T).hint)); $('nx').onclick = () => goNext(code, ph.st); }
+    if (host) { ph.nextAt = T.at + (T.back ? 800 : Math.min(revealTimes(st, T).win + 1500, revealTimes(st, T).hint)); $('nx').onclick = () => run(goNext(code, ph.st)); }
   });
   // مرحلة السؤال
   if (alive(st).indexOf(pid) < 0) return once('late' + h, () => put(bar(st) + mid('⏳', 'اللعبة بدأت قبل انضمامك', 'ستدخل معهم ابتداءً من السؤال القادم')));
@@ -679,7 +696,7 @@ function renderPhone() {
   once('sent' + T.q + h, () => {
     put(bar(st, '<span class="pill num">' + (T.q + 1) + ' / ' + total(st) + '</span>') + mid('✅', 'وصل تقييمك', '<span id="wc"></span>', '<button class="btn light" id="ed">تعديل تقييمي</button>' + (host ? '<button class="btn yellow" id="rv">كشف الآن دون انتظار</button>' : '')));
     $('ed').onclick = () => { ph.edit = T.q; renderPhone(); };
-    if (host) $('rv').onclick = () => { if (confirm('كشف النتيجة دون انتظار الباقين؟')) reveal(code, ph.st); };
+    if (host) $('rv').onclick = () => { if (confirm('كشف النتيجة دون انتظار الباقين؟')) run(reveal(code, ph.st)); };
   });
   if ($('wc')) $('wc').textContent = 'أنهى ' + doneCount(st) + ' من ' + alive(st).length;
 }
@@ -695,11 +712,11 @@ function photoSheet() {
   const cur = { emoji: P(ph.st, ph.pid).emoji, color: P(ph.st, ph.pid).color, photo: P(ph.st, ph.pid).photo };
   $over.innerHTML = '<div class="veil" id="pv"><div class="sheet"><div class="top"><span>صورتك</span><button class="mini" id="px">تم</button></div><div id="ppp" style="margin-top:14px"></div></div></div>';
   $('px').onclick = () => { $over.innerHTML = ''; };
-  photoPicker($('ppp'), () => cur, d => { cur.photo = d; if (d) store.set('fr_photo', d); else store.del('fr_photo'); set(R('rooms/' + ph.code + '/players/' + ph.pid + '/photo'), d); });
+  photoPicker($('ppp'), () => cur, d => { cur.photo = d; if (d) store.set('fr_photo', d); else store.del('fr_photo'); if (ph.st && ph.st.players && ph.st.players[ph.pid]) run(set(R('rooms/' + ph.code + '/players/' + ph.pid + '/photo'), d)); });
 }
 const timerSeg = st => { const v = +((st.settings || {}).timer || 0); return '<div class="seg" id="seg">' + [[0, 'بدون'], [30, '30 ث'], [60, '60 ث'], [90, '90 ث']].map(o => '<button type="button" data-t="' + o[0] + '" class="' + (o[0] === v ? 'on' : '') + '">' + o[1] + '</button>').join('') + '</div>'; };
 const bindTimer = () => document.querySelectorAll('[data-t]').forEach(b => { b.onclick = () => set(R('rooms/' + ph.code + '/settings/timer'), +b.dataset.t); });
-const bindKick = () => document.querySelectorAll('[data-k]').forEach(b => { b.onclick = () => { if (confirm('إزالة «' + P(ph.st, b.dataset.k).name + '» من اللعبة؟')) kick(ph.code, ph.st, b.dataset.k); }; });
+const bindKick = () => document.querySelectorAll('[data-k]').forEach(b => { b.onclick = () => { if (confirm('إزالة «' + P(ph.st, b.dataset.k).name + '» من اللعبة؟')) run(kick(ph.code, ph.st, b.dataset.k)); }; });
 
 // ----- التقييم -----
 // صورة الشخص هي المقبض: تسحبها على الشريط من 0 إلى 10
@@ -709,7 +726,7 @@ const has = (D, p) => typeof D[p] === 'number';
 function phoneForm(st, T) {
   const q = qAt(st, T.q), ids = alive(st).filter(p => p !== ph.pid), D = ph.draft[T.q] = ph.draft[T.q] || {};
   put(bar(st, (T.end ? '<span class="pill num" id="pt"></span>' : '') + '<span class="pill num">' + (T.q + 1) + ' / ' + total(st) + '</span>') + '<div class="q-ph">' + esc(q.t) + '</div><div class="scale"><span><b>0</b> لا ينطبق أبداً</span><span>ينطبق تماماً <b>10</b></span></div>' +
-    ids.map((p, i) => '<div class="rate' + (i === 0 && T.q === 0 ? ' hint' : '') + '" data-p="' + p + '"><div class="r1"><div class="nm">' + esc(P(st, p).name) + '</div><div class="wd">' + (i ? '' : 'اسحب الصورة') + '</div><div class="val"><button class="step" data-d="-.1" aria-label="أقل">−</button><b>؟</b><button class="step" data-d=".1" aria-label="أكثر">+</button></div></div>' +
+    ids.map((p, i) => '<div class="rate' + (i === 0 && T.q === 0 ? ' hint' : '') + '" data-p="' + p + '"><div class="r1"><div class="who"><div class="nm">' + esc(P(st, p).name) + '</div><div class="wd">' + (i ? '' : 'اسحب الصورة') + '</div></div><div class="val"><button class="step" data-d="-.1" aria-label="أقل">−</button><b>؟</b><button class="step" data-d=".1" aria-label="أكثر">+</button></div></div>' +
       '<div class="trk" role="slider" tabindex="0" aria-valuemin="0" aria-valuemax="10" aria-label="تقييم ' + esc(P(st, p).name) + '"><div class="lane"><div class="fill"></div>' + '<i></i>'.repeat(9) + '</div><div class="knob">' + faceHtml(P(st, p)) + '</div></div></div>').join('') +
     '<button class="btn green" id="sd"></button>');
   scrollTo(0, 0);
@@ -723,7 +740,7 @@ function phoneForm(st, T) {
 }
 function rateCard(c, kind, D, changed) {
   const p = c.dataset.p, k = c.querySelector('.trk'), num = c.querySelector('.val b'), wd = c.querySelector('.wd'), knob = c.querySelector('.knob');
-  const show = v => { c.style.setProperty('--c', scoreColor(v, kind)); c.style.setProperty('--t', v / 10); num.textContent = fmt(v); wd.textContent = wordFor(v); k.setAttribute('aria-valuenow', v); k.setAttribute('aria-valuetext', fmt(v) + ' ' + wordFor(v)); c.classList.add('set'); c.classList.remove('miss', 'hint'); };
+  const show = v => { c.style.setProperty('--c', scoreColor(v, kind)); c.style.setProperty('--t', v / 10); num.innerHTML = fmt(v) + '<small>/10</small>'; wd.textContent = wordFor(v); k.setAttribute('aria-valuenow', v); k.setAttribute('aria-valuetext', fmt(v) + ' ' + wordFor(v)); c.classList.add('set'); c.classList.remove('miss', 'hint'); };
   const setv = v => {
     v = r1(Math.max(0, Math.min(10, v))); const old = D[p]; if (old === v) return; const fresh = !has(D, p); D[p] = v; show(v); if (fresh) changed();
     if ((v === 0 || v === 10) && !calm) { again(knob, 'pop'); for (let i = 0; i < 9; i++) { const s = document.createElement('u'), a = i / 9 * 6.28 + .3; knob.appendChild(s); s.animate([{ transform: 'translate(-50%,-50%) scale(1)', opacity: 1 }, { transform: 'translate(calc(-50% + ' + Math.cos(a) * 54 + 'px),calc(-50% + ' + Math.sin(a) * 46 + 'px)) scale(.3)', opacity: 0 }], { duration: 520, easing: 'cubic-bezier(.1,.7,.3,1)' }).onfinish = () => s.remove(); } }
@@ -774,16 +791,16 @@ function hostSheet() {
   $over.innerHTML = '<div class="veil" id="sv"><div class="sheet" id="sheet"><div class="top"><span>لوحة المضيف</span><button class="mini" id="sx">إغلاق</button></div><div style="height:14px"></div>' +
     (T.paused ? B('h1', 'green', 'متابعة اللعبة') : T.phase === 'question' ? B('h2', '', 'إيقاف مؤقت') + B('h3', 'yellow', 'كشف النتيجة الآن') + B('h4', 'dark', 'تخطي هذا السؤال') : T.phase === 'reveal' ? B('h2', '', 'إيقاف مؤقت') : T.i < (T.L || []).length ? B('h6', 'dark', 'تخطي إلى كل البطاقات') : '') +
     '<h3>مؤقت السؤال (من السؤال القادم)</h3>' + timerSeg(st) +
-    '<h3>اللاعبون</h3><div class="plist" style="max-width:none;border:1px solid var(--line)">' + Object.keys(st.players).map(id => '<div class="prow">' + faceHtml(P(st, id)) + '<div class="nm">' + esc(P(st, id).name) + '</div>' + (id === ph.pid ? '👑' : '<button class="mini" data-h="' + id + '">اجعله المضيف</button><button class="mini bad" data-k="' + id + '">إزالة</button>') + '</div>').join('') + '</div>' +
+    '<h3>اللاعبون</h3><div class="plist" style="max-width:none;border:1px solid var(--line)">' + Object.keys(st.players).map(id => '<div class="prow">' + faceHtml(P(st, id)) + '<div class="nm">' + esc(P(st, id).name) + '</div>' + (id === ph.pid ? '👑' : '<button class="mini" data-h="' + id + '">اجعله المضيف</button>' + (T.phase === 'final' ? '' : '<button class="mini bad" data-k="' + id + '">إزالة</button>')) + '</div>').join('') + '</div>' +
     (past.length && !T.paused ? '<h3>إعادة عرض نتيجة سابقة</h3>' + past.map(q => '<button class="qpast" data-q="' + q + '"><b class="num">' + (q + 1) + '</b> · ' + esc(qAt(st, q).t) + '</button>').join('') : '') +
     (T.phase === 'question' || T.phase === 'reveal' ? '<h3>إنهاء</h3>' + B('h5', 'red', 'إنهاء الأسئلة وعرض الألقاب') : '') + '</div></div>';
   $('sheet').scrollTop = keep; const on = (id, fn) => { if ($(id)) $(id).onclick = () => { closeSheet(); fn(); }; };
   $('sx').onclick = closeSheet; $('sv').onclick = e => { if (e.target.id === 'sv') closeSheet(); };
-  on('h1', () => resume(code)); on('h2', () => pause(code)); on('h3', () => { if (confirm('كشف النتيجة دون انتظار الباقين؟')) reveal(code, ph.st); }); on('h4', () => skip(code, ph.st)); on('h6', () => allTitles(code));
-  on('h5', () => { if (confirm('إنهاء الأسئلة الآن وعرض الألقاب؟')) endNow(code, ph.st); });
+  on('h1', () => run(resume(code))); on('h2', () => run(pause(code))); on('h3', () => { if (confirm('كشف النتيجة دون انتظار الباقين؟')) run(reveal(code, ph.st)); }); on('h4', () => run(skip(code, ph.st))); on('h6', () => run(allTitles(code)));
+  on('h5', () => { if (confirm('إنهاء الأسئلة الآن وعرض الألقاب؟')) run(endNow(code, ph.st)); });
   bindTimer(); bindKick();
   document.querySelectorAll('[data-h]').forEach(b => { b.onclick = () => { if (confirm('نقل الاستضافة إلى «' + P(st, b.dataset.h).name + '»؟')) set(R('rooms/' + code + '/hostPid'), b.dataset.h); }; });
-  document.querySelectorAll('[data-q]').forEach(b => { b.onclick = () => { closeSheet(); replay(code, ph.st, b.dataset.q); }; });
+  document.querySelectorAll('[data-q]').forEach(b => { b.onclick = () => { closeSheet(); run(replay(code, ph.st, b.dataset.q)); }; });
 }
 
 // =====================================================================
