@@ -7,11 +7,12 @@
 // ===============================================================
 
 export const firebaseConfig = {
-  apiKey: "ضع_هنا",
-  authDomain: "ضع_هنا.firebaseapp.com",
-  databaseURL: "https://ضع_هنا-default-rtdb.europe-west1.firebasedatabase.app",
-  projectId: "ضع_هنا",
-  storageBucket: "ضع_هنا.appspot.com",
-  messagingSenderId: "ضع_هنا",
-  appId: "ضع_هنا",
+  apiKey: "AIzaSyCRGZpU3PnIPuHxzj3awYBCyUu-IAx68Js",
+  authDomain: "family-feud-cards.firebaseapp.com",
+  databaseURL: "https://family-feud-cards-default-rtdb.europe-west1.firebasedatabase.app",
+  projectId: "family-feud-cards",
+  storageBucket: "family-feud-cards.firebasestorage.app",
+  messagingSenderId: "710674451886",
+  appId: "1:710674451886:web:0a3e9c4c26c868220bcc3f",
+  measurementId: "G-Z4HM2MZM54"
 };
