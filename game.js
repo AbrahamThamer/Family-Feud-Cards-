@@ -393,12 +393,12 @@ function burst(list, n, size, spread) {
 const REACT = { '😂': 'laugh', '💀': 'skull', '🔥': 'fire', '👏': 'clap' };
 const preload = () => Object.keys(REACT).forEach(k => { const i = new Image(); i.src = './emo-' + REACT[k] + '.webp'; });
 let flying = 0, lane = 0;
-const LANES = [0, 90, 3.5, 86.5];   // على الجانبين حتى لا تغطي الاسم والدرجة
+const LANES = ['left:2.4%', 'right:2.4%', 'left:4.6%', 'right:4.6%'];   // على الجانبين حتى لا تغطي الاسم والدرجة
 function floatReaction(e, name) {
   if (flying > 22) return; flying++;
   const d = document.createElement('div'), im = new Image(), s = document.createElement('small'); im.alt = e; im.className = 'emo'; im.src = './emo-' + REACT[e] + '.webp'; im.onerror = () => { im.replaceWith(document.createTextNode(e)); };
   s.textContent = String(name || '').slice(0, 20); d.appendChild(im); d.appendChild(s);
-  d.style.cssText = 'bottom:0;left:' + LANES[lane++ % LANES.length] + '%;font-size:8rem'; $fly.appendChild(d);
+  d.style.cssText = 'bottom:0;' + LANES[lane++ % LANES.length] + ';font-size:8rem'; $fly.appendChild(d);
   const w = (Math.random() < .5 ? -1 : 1) * (.6 + Math.random() * 1.2), X = (x, y, k, r) => 'translate(' + x + 'rem,' + y + 'rem) scale(' + k + ') rotate(' + r + 'deg)';
   const end = () => { d.remove(); flying--; };
   const an = d.animate([{ transform: X(0, 14, .3, 0), opacity: 0 }, { transform: X(0, -5, 1.18, -7), opacity: 1, offset: .1 }, { transform: X(0, -3, 1, 0), offset: .17 }, { transform: X(w, -13, 1, 7), offset: .4 }, { transform: X(-w, -23, 1, -7), offset: .63 }, { transform: X(w * .7, -32, 1, 5), opacity: 1, offset: .84 }, { transform: X(0, -40, .7, 0), opacity: 0 }],
