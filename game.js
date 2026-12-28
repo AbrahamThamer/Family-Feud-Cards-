@@ -214,6 +214,11 @@ function statsOf(st) {
   if (duel && Object.keys(st.results).length > 2) S.push(duel); if (top && top.v >= 5) S.push(top); return S;
 }
 const closing = st => { const S = statsOf(st); return S.length ? { phase: 'stats', at: now() + LEAD, S } : finale(st); };
+// كل بطاقة من بطاقات الإحصاءات تبقى هذه المدة (بالمللي ثانية) ما لم يضغط المضيف «التالي»
+const STAT_STEP = 15000;
+const statAt = T => Math.max(0, Math.min((T.S || []).length - 1, Math.floor((now() - T.at) / STAT_STEP)));
+const nextStat = (code, st) => { const T = st.turn, i = statAt(T); return i >= (T.S || []).length - 1 ? toTitles(code, st) : turnTx(code, cur => cur.phase === 'stats' && cur.at === T.at ? Object.assign({}, cur, { at: now() + LEAD - (i + 1) * STAT_STEP }) : undefined); };
+const statReady = T => T.at + statAt(T) * STAT_STEP + 3600;
 const toTitles = (code, st) => turnTx(code, cur => cur.phase === 'stats' ? finale(st) : undefined);
 // ----- جولة التقدير -----
 const newTrait = (st, q, wait) => { const t = { phase: 'sq', q, at: now() + LEAD + (wait || 0) }, s = +((st.settings || {}).timer || 0); if (s) t.end = t.at + s * 1000; return t; };
@@ -445,13 +450,13 @@ function tvMain() {
   const st = tv.st, T = st.turn;
   if (T.paused) run(resume(tv.code)); else if (T.phase === 'lobby') run(startGame(tv.code)); else if (T.phase === 'reveal' && now() > T.at + revealTimes(st, T).hint) run(goNext(tv.code, st));
   else if (T.phase === 'final' && T.i < (T.L || []).length && now() > T.at + galaTimes(T).ready) run(nextTitle(tv.code, st));
-  else if (T.phase === 'stats' && now() > T.at + 3000) run(toTitles(tv.code, st));
+  else if (T.phase === 'stats' && now() > statReady(T)) run(nextStat(tv.code, st));
   else if (T.phase === 'sr' && T.i < (T.L || []).length && now() > T.at + mirrorTimes(st, T).ready) run(nextMirror(tv.code, st));
 }
 function tvCtl() {
   const c = $('ctl'), T = tv.st && tv.st.turn; if (!c || !T) return;
   const end = (T.phase === 'final' || T.phase === 'sr') && T.i >= (T.L || []).length;
-  const main = T.paused ? 'متابعة' : end ? 'لعبة جديدة' : { lobby: 'ابدأ اللعبة', reveal: 'التالي', question: 'كشف الآن', final: 'اللقب التالي', stats: 'إلى الألقاب', sq: 'الصفة التالية', sr: 'التالي' }[T.phase] || '';
+  const main = T.paused ? 'متابعة' : end ? 'لعبة جديدة' : { lobby: 'ابدأ اللعبة', reveal: 'التالي', question: 'كشف الآن', final: 'اللقب التالي', stats: 'التالي', sq: 'الصفة التالية', sr: 'التالي' }[T.phase] || '';
   c.innerHTML = '<button id="cM">' + (Snd.muted ? '🔇 تشغيل الصوت' : '🔊 كتم') + '</button><button id="cF">ملء الشاشة</button>' + (T.phase === 'lobby' ? '<button id="cB">🤖 إضافة روبوت</button><button id="cP">🎮 العب من هذا الجهاز</button>' : '') + (main ? '<button id="cN" style="background:var(--green)">' + main + '</button>' : '');
   c.classList.toggle('stay', T.phase === 'lobby');
   if ($('cB')) { $('cB').onclick = () => run(addBot(tv.code, tv.st)); $('cP').onclick = () => { if (!window.open(location.pathname + '?room=' + tv.code, 'player', 'width=430,height=860')) toast('المتصفح منع فتح النافذة، اسمح بالنوافذ المنبثقة ثم أعد الضغط'); }; }
@@ -523,24 +528,51 @@ function tvClock() {
 // ----- كشف النتيجة -----
 // حركة المركز الأول: صورته في الوسط والدرجة خلفها تماماً وبقطرها نفسه. يصغران معاً بالمقدار نفسه، ثم يفترقان
 // بالمسافة نفسها وبالتوقيت نفسه: الصورة واسمها يميناً، والدرجة يساراً، ومركزاهما على خط أفقي واحد دائماً
-const SPLIT = { scale: .86, dx: 21, move: { duration: 1150, delay: 170, easing: 'cubic-bezier(.68,0,.14,1)', fill: 'both' }, size: { duration: 760, easing: 'cubic-bezier(.4,0,.2,1)', fill: 'both' } };
+const SPLIT = { scale: .86, name: .62, dx: 21, move: { duration: 1150, delay: 170, easing: 'cubic-bezier(.68,0,.14,1)', fill: 'both' }, size: { duration: 760, easing: 'cubic-bezier(.4,0,.2,1)', fill: 'both' } };
 const remPx = () => parseFloat(getComputedStyle(document.documentElement).fontSize);
-function layoutWinner(win, ff) {
+function layoutWinner(win) {
   // الاسم بأكبر حجم يتسع له مكانه بعد الانزياح، ثم يوسَّط الكل عمودياً تحت السؤال
   const nm = win.querySelector('.nm'), sp = nm.firstChild, u = remPx(), many = win.classList.contains('many'); let f = many ? 5 : 11; nm.style.fontSize = f + 'rem';
-  const w = sp.offsetWidth / u; if (!many && w > 62) { f *= 62 / w; nm.style.fontSize = f + 'rem'; }
-  win.style.setProperty('--top', 30.6 - win.querySelector('.ws').offsetHeight / u / 2 + 'rem'); 
+  const w = sp.offsetWidth / u; if (!many && w > 92) { f *= 92 / w; nm.style.fontSize = f + 'rem'; }
+  win.style.setProperty('--top', 30.6 - win.querySelector('.ws').offsetHeight / u / 2 + 'rem');
   // حجم الاسم في بطاقة الترتيب: العرض المتاح بين الصورة والدرجة
   const n = win.querySelectorAll('.face').length, em = sp.offsetWidth / u / f, room = 72 - 3.6 - 4.4 - 11.8 * 2 - 8.6 * (n - 1); win.style.setProperty('--ns', many ? '2.7rem' : Math.min(6.4, room / em) + 'rem');
 }
 function splitWinner(win, late) {
-  const q = s => win.querySelector(s), u = remPx(), F = q('.faces'), last = F.lastElementChild, x0 = tieOffset(F, last) / u, X = v => 'translateX(' + v + 'rem)', S = [{ transform: 'scale(1)' }, { transform: 'scale(' + SPLIT.scale + ')' }];
+  const q = s => win.querySelector(s), u = remPx(), F = q('.faces'), last = F.lastElementChild, x0 = tieOffset(F, last) / u, ns = win.classList.contains('many') ? .8 : SPLIT.name, dy = q('.nm').offsetHeight / u * (1 - SPLIT.scale * ns) / 2, X = (x, y) => 'translate(' + x + 'rem,' + y + 'rem)', S = [{ transform: 'scale(1)' }, { transform: 'scale(' + SPLIT.scale + ')' }];
   win.classList.add('split');
-  const an = [q('.wx').animate([{ transform: X(0) }, { transform: X(SPLIT.dx) }], SPLIT.move), q('.bx').animate([{ transform: X(x0) }, { transform: X(-SPLIT.dx) }], SPLIT.move), q('.ws').animate(S, SPLIT.size), q('.bs').animate(S, SPLIT.size)];
+  const an = [q('.wx').animate([{ transform: X(0, 0) }, { transform: X(SPLIT.dx, dy) }], SPLIT.move), q('.bx').animate([{ transform: X(x0, 0) }, { transform: X(-SPLIT.dx, dy) }], SPLIT.move), q('.ws').animate(S, SPLIT.size), q('.bs').animate(S, SPLIT.size), q('.nm').animate([{ transform: 'scale(1)' }, { transform: 'scale(' + ns + ')' }], SPLIT.size)];
   if (late) an.forEach(a => a.finish()); return an;
 }
 // عند التعادل تخرج الدرجة من خلف الصورة الأقرب إلى اليسار
 const tieOffset = (F, last) => { const a = F.getBoundingClientRect(), b = last.getBoundingClientRect(); return F.children.length < 2 ? 0 : (b.left + b.width / 2) - (a.left + a.width / 2); };
+// شدة المؤثرات: لا شيء تقريباً عند 5، وتبلغ أقصاها كلما اقتربت الدرجة من 10 أو من 0
+const power = s => Math.min(1, Math.abs(s - 5) / 5);
+// هالة حول الدرجة بلونها: توهّج وأشعة وحلقات وشرر. كل عنصر يزداد عدداً وحجماً وسرعة مع الشدة
+function aura(cv, color, p, radius) {
+  if (!cv) return () => {};
+  const u = remPx(), side = 92 * u, k = Math.min(1, 1300 / side), g = cv.getContext('2d'), N = cv.width = cv.height = Math.round(side * k), R = radius * u * k, C = N / 2, rgb = color.match(/\d+/g).map(Number), mix = (t, a) => 'rgba(' + rgb.map(v => Math.round(v + (255 - v) * t)).join(',') + ',' + a + ')', tint = [mix(0, 1), mix(.35, 1), mix(.65, 1), '#fff'];
+  const hot = p * p, bits = [], t0 = performance.now(); let last = t0, on = true, spawn = 0, wave = 1, frames = 0, z = 1;
+  const spark = (v, far) => { const a = Math.random() * 6.283, s = (.55 + Math.random()) * v * R; bits.push({ x: C + Math.cos(a) * R * .96, y: C + Math.sin(a) * R * .96, vx: Math.cos(a) * s, vy: Math.sin(a) * s, r: R * (.022 + Math.random() * .05) * (.7 + p * .6), c: tint[Math.floor(Math.random() * 4)], life: 0, max: far * (.6 + Math.random() * .7), line: Math.random() < .25 + p * .3 }); };
+  const blast = m => { const n = Math.round((7 + 78 * hot) * m); for (let i = 0; i < n; i++) spark(1.1 + 3.1 * p, .75 + .75 * p); };
+  // حلقات: لحظة ظهور كل واحدة ومداها. الدرجات القوية تنبض مرة بعد مرة
+  const rings = []; const pulse = (at, n) => { for (let i = 0; i < n; i++) rings.push({ at: at + i * 130, to: 1.35 + .35 * i + 1.15 * p, w: R * (.05 + .07 * p) * (1 - i * .18) }); }; pulse(0, 1 + Math.round(3 * p)); blast(1);
+  const step = now => {
+    if (!on || !cv.isConnected) return; const t = now - t0, dt = Math.min(.05, (now - last) / 1000); last = now; frames++;
+    if (z === 1 && t > 700 && t / frames > 34) { z = .5; cv.width = cv.height = Math.round(N * z); } g.setTransform(z, 0, 0, z, 0, 0); g.clearRect(0, 0, N, N); const rise = 1 - Math.pow(1 - Math.min(1, t / 600), 3), beat = .5 + .5 * Math.sin(t / 1000 * (2.2 + 3 * p));
+    // توهّج ينبض
+    const gr = R * (1.3 + 1.15 * p + .12 * beat * p) * rise; if (gr > R) { const G = g.createRadialGradient(C, C, R * .8, C, C, gr); G.addColorStop(0, mix(.3, .2 + .62 * p)); G.addColorStop(1, mix(.3, 0)); g.fillStyle = G; g.beginPath(); g.arc(C, C, gr, 0, 6.2832); g.fill(); }
+    // أشعة تدور ببطء، تظهر من الدرجات المتوسطة فصاعداً
+    if (p > .35) { const n = 10 + Math.round(8 * p), len = R * (1.35 + 1.5 * (p - .35) / .65) * rise; g.save(); g.translate(C, C); g.rotate(t / 9000 * 6.283); g.fillStyle = mix(.45, .1 + .3 * (p - .35)); for (let i = 0; i < n; i++) { const a = i / n * 6.2832, h = 3.1416 / n * .52, l = len * (i % 2 ? .82 : 1); g.beginPath(); g.moveTo(0, 0); g.lineTo(Math.cos(a - h) * l, Math.sin(a - h) * l); g.lineTo(Math.cos(a + h) * l, Math.sin(a + h) * l); g.fill(); } g.restore(); }
+    if (p > .55 && t > wave * (2300 - 900 * p)) { wave++; pulse(t, p > .85 ? 2 : 1); if (p > .75) blast(.35); }
+    rings.forEach(w => { const f = (t - w.at) / (750 + 350 * p); if (f < 0 || f > 1) return; const e = 1 - Math.pow(1 - f, 3); g.strokeStyle = mix(.6, (1 - f) * (.45 + .5 * p)); g.lineWidth = w.w * (1 - f * .75); g.beginPath(); g.arc(C, C, R * (1 + (w.to - 1) * e), 0, 6.2832); g.stroke(); });
+    // شرر متواصل يتصاعد من الحافة
+    spawn += dt * 62 * hot; while (spawn > 1) { spawn--; spark(.35 + .9 * p, .9); }
+    for (let i = bits.length - 1; i >= 0; i--) { const b = bits[i]; b.life += dt; if (b.life > b.max) { bits.splice(i, 1); continue; } const d = Math.pow(.13, dt); b.vx *= d; b.vy = b.vy * d - R * .5 * dt; b.x += b.vx * dt; b.y += b.vy * dt; const f = 1 - b.life / b.max; g.globalAlpha = Math.min(1, f * 1.6); if (b.line) { const sp = Math.hypot(b.vx, b.vy) || 1, l = Math.min(R * .32, sp * .07) + b.r; g.strokeStyle = b.c; g.lineWidth = b.r * 1.1; g.lineCap = 'round'; g.beginPath(); g.moveTo(b.x, b.y); g.lineTo(b.x - b.vx / sp * l, b.y - b.vy / sp * l); g.stroke(); } else { g.fillStyle = b.c; g.beginPath(); g.arc(b.x, b.y, b.r * (.4 + .6 * f), 0, 6.2832); g.fill(); } }
+    g.globalAlpha = 1; requestAnimationFrame(step);
+  };
+  requestAnimationFrame(step); return () => { cv.style.opacity = 0; setTimeout(() => { on = false; }, 320); };
+}
 // الانتقال إلى الترتيب: كل عنصر ينتقل من مكانه الحالي إلى مكانه في البطاقة دون قفز
 function settleWinner(win, parts, late) {
   const E = ['.faces', '.nm span', '.medal'].map(s => win.querySelector(s)), A = E.map(e => e.getBoundingClientRect()); parts.forEach(a => a.cancel()); win.classList.remove('split'); win.classList.add('settle'); win.style.setProperty('--ff', '11.8rem'); if (late) return;
@@ -561,7 +593,7 @@ function tvReveal(el, st, T) {
   el.classList.add(M.neg ? 'neg' : 'pos');
   el.innerHTML = FULL + '<div class="wipe" id="wipe"></div><div class="stage"><div class="rq" id="rq" style="font-size:' + fit(q.t, 5.6) + '">' + esc(q.t) + '</div><div class="qtop" id="qt"><span style="font-size:' + (qlen < 45 ? 3.2 : qlen < 68 ? 2.8 : 2.2) + 'rem">' + esc(q.t) + '</span></div>' +
     '<div class="build" id="bld"><div class="roul" id="rl">' + alive(st).map(p => faceHtml(P(st, p))).join('') + '<div class="qm">؟</div></div><div class="t">والمركز الأول…</div></div>' +
-    (W.length ? '<div class="win' + (tie > 2 ? ' many' : '') + '" id="win" style="--ff:' + ff + 'rem"><div class="bg"></div><div class="bx"><div class="bs">' + medal(W[0].s, q.k) + '</div></div><div class="wx"><div class="ws"><div class="faces">' + shownW.map(w => faceHtml(P(st, w.p))).join('') + (tie > 4 ? '<div class="face more"><span>+' + (tie - 3) + '</span></div>' : '') + '</div><div class="nm"><span>' + esc(wname) + '</span></div></div></div></div>'
+    (W.length ? '<div class="win' + (tie > 2 ? ' many' : '') + '" id="win" style="--ff:' + ff + 'rem"><div class="bg"></div><div class="bx"><canvas class="aura" id="aura"></canvas><div class="bs">' + medal(W[0].s, q.k) + '</div></div><div class="wx"><div class="ws"><div class="faces">' + shownW.map(w => faceHtml(P(st, w.p))).join('') + (tie > 4 ? '<div class="face more"><span>+' + (tie - 3) + '</span></div>' : '') + '</div><div class="nm"><span>' + esc(wname) + '</span></div></div></div></div>'
       : '<div class="big" id="win" style="visibility:hidden"><div class="e">' + (zero ? '😅' : '🤷') + '</div><div class="t">' + (zero ? 'صفر للجميع!' : 'لم يقيّم أحد هذا السؤال') + '</div>' + (zero ? '<div class="s">لا أحد يستحق المركز الأول هنا</div>' : '') + '</div>') +
     '<div class="rest" id="rest" style="--h:' + h + 'rem;width:' + wide + 'rem;left:' + (100 - wide) / 2 + 'rem;top:28.6rem;grid-template-columns:repeat(' + cols + ',minmax(0,1fr));grid-template-rows:repeat(' + rows + ',' + h + 'rem)">' +
     O.map(x => '<div class="row"><div class="rk">' + x.r + '</div>' + faceHtml(P(st, x.p)) + '<div class="nm"' + (cols > 1 && P(st, x.p).name.length > 11 ? ' style="--k:.33"' : '') + '>' + esc(P(st, x.p).name) + '</div>' + scoreHtml(x.s, q.k) + '</div>').join('') + '</div></div>';
@@ -583,12 +615,14 @@ function tvReveal(el, st, T) {
     if (M.neg) { burst(['💨', '🙈'], 4, 5.4, 34); }
     else { Snd.play('cheer'); confetti(85); burst(['🎉', '⭐', '👏'], 6, 5, 38); }
   });
-  layoutWinner(win, ff);
-  let parts = [];
-  atT(T.at + M.side, late => { parts = splitWinner(win, late); if (!late) { Snd.play('whoosh', .8); wait(760, () => Snd.play('impact', .6)); } });
+  layoutWinner(win);
+  let parts = [], stopAura = () => {};
+  atT(T.at + M.side, late => { parts = splitWinner(win, late); if (late) return; Snd.play('whoosh', .8);
+    wait(720, () => { const p = power(W[0].s); Snd.play('impact', .3 + .7 * p); if (!calm) stopAura = aura($('aura'), scoreColor(W[0].s, q.k), p, ff * SPLIT.scale / 2); });
+  });
   // تفاعل الروبوتات أحياناً مع النتيجة
   alive(st).filter(p => isBot(st, p)).forEach(b => { const h = hash01(tv.code + T.at + b); if (h < .5) atT(T.at + M.win + 1000 + h * 7000, late => { if (!late) floatReaction(['😂', '💀', '🔥', '👏'][Math.floor(h * 8)], P(st, b).name); }); });
-  if (O.length) atT(T.at + M.settle, late => { settleWinner(win, parts, late); $('qt').classList.remove('small'); $('wipe').classList.remove('on'); });
+  if (O.length) atT(T.at + M.settle, late => { stopAura(); settleWinner(win, parts, late); $('qt').classList.remove('small'); $('wipe').classList.remove('on'); });
   Array.from($('rest').children).forEach((r, i) => atT(T.at + M.first + i * M.gap, late => { r.classList.add('on'); if (!late) Snd.play('violin', .9); }));
 }
 // ----- الألقاب -----
@@ -667,7 +701,7 @@ const STAT = {
   gen: ['🎁', 'أكرم مُقيِّم', 'ألطف الدرجات للجميع', 'blue', 'أكرم مُقيِّمة'], hard: ['⚖️', 'القاضي القاسي', 'أقسى الدرجات، ولا مجاملات', 'red', 'القاضية القاسية'],
   duel: ['⚔️', 'أشد منافسة', 'أقرب مركزين في اللعبة كلها', 'purple'], top: ['🔥', 'أعلى درجة في اللعبة', 'لم يصل إليها أحد غيره', 'green']
 };
-const STAT_STEP = 8200;
+
 function tvStats(el, st, T) {
   Snd.music('final'); const S = T.S || [];
   if (now() > T.at + 400) { el.classList.add('instant'); setTimeout(() => el.classList.remove('instant'), 60); }
@@ -850,7 +884,7 @@ function renderPhone() {
   };
   const step = (at, fn) => { ph.nextAt = at; $('nx').onclick = () => { $('nx').disabled = true; ph.nextAt = now() + 5000; run(fn()); }; };
   if (T.phase === 'stats') return once('stats' + T.at + h, () => {
-    put(bar(st) + mid('📊', 'أرقام من لعبتكم', look, reactHtml() + (host ? '<button class="btn green" id="nx" disabled>إلى الألقاب</button>' : ''))); bindReacts(); if (host) step(T.at + 3000, () => toTitles(code, ph.st));
+    put(bar(st) + mid('📊', 'أرقام من لعبتكم', look, reactHtml() + (host ? '<button class="btn green" id="nx" disabled>البطاقة التالية</button>' : ''))); bindReacts(); if (host) step(statReady(T), () => nextStat(code, ph.st));
   });
   if (T.phase === 'final') return once('final' + T.i + '|' + T.at + h, () => {
     const L = T.L || [], n = L.length, more = T.i < n, mineNow = more && L[T.i].p === pid;
@@ -950,6 +984,7 @@ async function send(q) {
 }
 function phoneTick() {
   const T = ph.st && ph.st.turn; if (!T || T.paused) return;
+  if (T.phase === 'stats' && $('nx')) { const end = statAt(T) >= (T.S || []).length - 1, s = end ? 'إلى الألقاب' : 'البطاقة التالية'; if ($('nx').textContent !== s) $('nx').textContent = s; if (!$('nx').disabled && now() < statReady(T)) { $('nx').disabled = true; ph.nextAt = statReady(T); } }
   if ($('nx') && $('nx').disabled && now() > ph.nextAt) $('nx').disabled = false;
   if (asking(T) && T.end) {
     const s = Math.max(0, Math.ceil((T.end - Math.max(now(), T.at)) / 1000)), e = $('pt'); if (e) { e.textContent = s; e.classList.toggle('hot', s <= 5); }

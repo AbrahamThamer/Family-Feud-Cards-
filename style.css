@@ -187,7 +187,7 @@ input[type=range]::-moz-range-thumb{width:24px;height:24px;border-radius:50%;bac
   transform:translateY(-50%) scale(.94);transition:transform .9s cubic-bezier(.3,1.25,.4,1),top .9s cubic-bezier(.4,0,.2,1)}
 .rq.zoom{transform:translateY(-50%) scale(1.1)}
 .rq.up{top:5rem;transform:translateY(-50%) scale(.5);opacity:0;transition:transform .5s ease-in,top .5s ease-in,opacity .2s .3s}
-.qtop{position:absolute;left:0;right:0;top:1.8rem;text-align:center;transform-origin:50% 0;transform:translateY(-10rem);transition:transform .45s .3s cubic-bezier(.2,1.3,.4,1)}
+.qtop{z-index:3;position:absolute;left:0;right:0;top:1.8rem;text-align:center;transform-origin:50% 0;transform:translateY(-10rem);transition:transform .45s .3s cubic-bezier(.2,1.3,.4,1)}
 .qtop.on{transform:none}
 .qtop.small{transform:translateY(-.7rem) scale(.68);transition:transform .45s cubic-bezier(.3,1.1,.4,1)}
 .qtop span{display:inline-block;max-width:94rem;background:#fff;color:var(--ink);border-radius:.8rem;padding:1.1rem 2.6rem;font-weight:900;line-height:1.5}
@@ -205,12 +205,13 @@ input[type=range]::-moz-range-thumb{width:24px;height:24px;border-radius:50%;bac
 .wx,.bx{position:absolute;top:var(--top,9rem);will-change:transform} .ws,.bs{will-change:transform}
 .wx{left:0;right:0;z-index:2} .ws{text-align:center;transform-origin:50% calc(var(--ff)/2)}
 .bx{left:50%;width:var(--ff);height:var(--ff);margin-left:calc(var(--ff)/-2);z-index:1;visibility:hidden} .win.split .bx{visibility:visible}
+.aura{position:absolute;left:50%;top:50%;width:92rem;height:92rem;margin:-46rem 0 0 -46rem;pointer-events:none;transition:opacity .3s} .win.settle .aura{display:none} .bs{position:relative}
 .win .faces{display:flex;justify-content:center;height:var(--ff)}
 .win .face{width:var(--ff);height:var(--ff);font-size:calc(var(--ff)*.6);border:.8rem solid #fff} .win .face+.face{margin-right:calc(var(--ff)*-.27)}
 .win .face.more{background:var(--deep)!important;font-weight:900;font-size:calc(var(--ff)*.36);direction:ltr}
 /* الدرجة توأم الصورة: القطر نفسه والإطار نفسه */
 .win .medal{font-size:var(--ff);box-shadow:inset 0 0 0 .8rem #fff}
-.win .nm{font-weight:900;line-height:1.4;color:#fff;white-space:nowrap;transition:color .22s .36s} .win .nm span{display:inline-block}
+.win .nm{transform-origin:50% 0;will-change:transform;font-weight:900;line-height:1.4;color:#fff;white-space:nowrap;transition:color .22s .36s} .win .nm span{display:inline-block}
 .win.many .nm{white-space:normal;line-height:1.3;padding-top:.8rem} .win.many .nm span{max-width:62rem;text-wrap:balance}
 /* بعد الاحتفال: الأول في بطاقة كبيرة، والبقية تحته */
 .win.settle{top:11.5rem;bottom:auto;left:14rem;right:14rem;height:15.4rem;display:flex;align-items:center;padding:0 1.8rem}
