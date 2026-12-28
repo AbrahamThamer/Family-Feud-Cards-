@@ -288,7 +288,7 @@ function watchdog(code, getSt, amI) {
 //  الصوت
 // =====================================================================
 const SFX = ['join', 'pop', 'whoosh', 'drum', 'fart', 'cheer', 'violin', 'tick', 'timeup', 'card', 'start', 'heart', 'impact'];
-const TRACKS = { lobby: .8, think: .62, final: .8 };
+const TRACKS = { lobby: .8, think: .62, final: .8, esteem: .72, mirror: .8 };   // esteem: تقييم جولة التقدير ، mirror: نتائجها
 const FART_AT = 6200, DRUM_AT = 2165;       // لحظة الظرطة، ولحظة ضربة الطبل الأخيرة داخل الملفين (بالمللي ثانية)
 const Snd = {
   ctx: null, out: null, sfx: null, buf: {}, tr: {}, cur: null, muted: false,
@@ -323,7 +323,7 @@ const Snd = {
     if (!this.ctx) return; const t = this.ctx.currentTime;
     if (old) { old.g.gain.cancelScheduledValues(t); old.g.gain.setTargetAtTime(0, t, .18); setTimeout(() => { if (this.tr[this.cur] !== old) old.el.pause(); }, 900); }
     if (neu) {
-      if (n !== 'think' || fresh) try { neu.el.currentTime = 0; } catch (e) {}   // تبدأ من أولها كل مرة، إلا موسيقى التفكير فتكمل بين الأسئلة
+      if ((n !== 'think' && n !== 'esteem') || fresh) try { neu.el.currentTime = 0; } catch (e) {}   // تبدأ من أولها كل مرة، إلا موسيقى التقييم فتكمل بين الأسئلة وبعد الاستراحة
       const p = neu.el.play(); if (p) p.catch(() => {});
       neu.g.gain.cancelScheduledValues(t); neu.g.gain.setTargetAtTime(TRACKS[n], t + .15, .35);
     }
@@ -631,7 +631,7 @@ function tvTrait(el, st, T) {
   const x = TRAITS[T.q] || TRAITS[0], N = TRAITS.length; el.classList.add('esteem');
   el.innerHTML = FULL + '<div class="qbar" id="qbar" style="transform:scaleX(' + T.q / N + ')"></div>' + pinHtml() + (T.q === 0 ? '<div class="stage" id="hi"><div class="big"><div class="e">🪞</div><div class="t">جولة التقدير</div><div class="s">كيف ترى نفسك؟ وكيف يراك من يحبونك؟</div></div></div>' : '') +
     '<div class="stage" id="stg" style="visibility:hidden"><div class="qno">جولة التقدير، الصفة ' + (T.q + 1) + ' من ' + N + '</div><div class="qcard trait"' + (x[1].length > 8 ? ' style="font-size:7rem"' : '') + '><span>' + x[0] + '</span>' + x[1] + '</div><div class="trait-s">قيّموا أنفسكم أولاً، ثم الجميع</div><div class="qfoot">' + (T.end ? '<div class="clock" id="clk"></div>' : '') + '<div class="count"><b id="cn">0</b>من <span id="ct"></span> أنهَوا التقييم</div></div></div>';
-  Snd.music('think'); if (T.q === 0 && now() < T.at - 1500) Snd.play('start');
+  Snd.music('esteem', T.q === 0); if (T.q === 0 && now() < T.at - 1500) Snd.play('start');
   atT(T.at, late => { const s = $('stg'); if (!s) return; if ($('hi')) $('hi').style.visibility = 'hidden'; s.style.visibility = ''; if (!late) { s.querySelector('.qcard').classList.add('go'); Snd.play('whoosh'); } $('qbar').style.transform = 'scaleX(' + (T.q + 1) / N + ')'; });
 }
 // ----- جولة التقدير: مرآة كل شخص -----
@@ -640,7 +640,7 @@ function mirrorTimes(st, T) {
   const n = Math.max(1, mirror(st, L[T.i]).rows.length); return { row: 1500, step: 4200, best: 1500 + n * 4200, ready: 1500 + n * 4200 + 1800 };
 }
 function tvMirror(el, st, T) {
-  const L = T.L || [], n = L.length; el.classList.add('esteem'); Snd.music('think');
+  const L = T.L || [], n = L.length; el.classList.add('esteem'); Snd.music('mirror');
   if (now() > T.at + 400) { el.classList.add('instant'); setTimeout(() => el.classList.remove('instant'), 60); }
   if (T.i >= n) {
     const G = L.map(p => ({ p, g: mirror(st, p).gap })).sort((a, b) => a.g - b.g), W = G.filter(x => Math.round(x.g) === Math.round(G[0].g)).slice(0, 3);
