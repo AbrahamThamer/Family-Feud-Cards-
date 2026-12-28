@@ -1,5 +1,5 @@
 // ===============================================================
-//  لعبة تقييم العائلة
+//  Family Feud: Cards!
 //  الأسئلة في questions.js ، وإعدادات Firebase في firebase-config.js
 //  لتبديل أي صوت: ضع ملف mp3 بالاسم نفسه (snd-...) مكان القديم
 // ===============================================================
@@ -9,6 +9,8 @@ import { getDatabase, ref, set, get, update, onValue, remove, runTransaction, pu
 
 // نسخة قديمة من الصفحة محفوظة في المتصفح: نطلب الجديدة مرة واحدة
 if (!window.FAMILY && location.search.indexOf('fresh=') < 0) { location.replace(location.pathname + (location.search ? location.search + '&' : '?') + 'fresh=' + Date.now()); throw new Error('config'); }
+// عدد أسئلة الجولة الواحدة، وعدد صفات جولة التقدير الواحدة
+const PER_GAME = 20, PER_SELF = 10;
 const firebaseConfig = window.FAMILY.config || {}, QUESTIONS = window.FAMILY.questions;
 
 const $app = document.getElementById('app'), $over = document.getElementById('over'), $fly = document.getElementById('fly');
@@ -92,7 +94,37 @@ const askKey = T => (T.phase === 'sq' ? 's' : '') + T.q;
 const doneCount = st => { const d = (st.done && st.done[askKey(st.turn)]) || {}; return alive(st).filter(p => d[p]).length; };
 // صفات جولة التقدير: الاسم، ثم صيغته بعد «أكثر / أقل»
 const TRAITS = [['🧠', 'الذكاء', 'ذكاءً'], ['🤗', 'الحنان', 'حناناً'], ['😎', 'الثقة بالنفس', 'ثقةً بالنفس'], ['⏳', 'الصبر', 'صبراً'], ['🎁', 'الكرم', 'كرماً'], ['😄', 'المرح', 'مرحاً'],
-  ['🦁', 'الشجاعة', 'شجاعةً'], ['🚀', 'الطموح', 'طموحاً'], ['🦉', 'الحكمة', 'حكمةً'], ['🌿', 'الهدوء', 'هدوءاً'], ['💪', 'الاجتهاد', 'اجتهاداً'], ['🤝', 'الصدق', 'صدقاً']];
+  ['🦁', 'الشجاعة', 'شجاعةً'], ['🚀', 'الطموح', 'طموحاً'], ['🦉', 'الحكمة', 'حكمةً'], ['🌿', 'الهدوء', 'هدوءاً'], ['💪', 'الاجتهاد', 'اجتهاداً'], ['🤝', 'الصدق', 'صدقاً'],
+  ['🎨', 'الإبداع', 'إبداعاً'], ['🧹', 'الترتيب', 'ترتيباً'], ['🕊️', 'التسامح', 'تسامحاً'], ['🤲', 'التواضع', 'تواضعاً'], ['🎧', 'الإنصات', 'إنصاتاً'], ['⏰', 'الالتزام بالمواعيد', 'التزاماً بالمواعيد'],
+  ['💬', 'اللباقة', 'لباقةً'], ['👔', 'الأناقة', 'أناقةً'], ['🌈', 'التفاؤل', 'تفاؤلاً'], ['🎒', 'تحمّل المسؤولية', 'تحمّلاً للمسؤولية'], ['🚩', 'القيادة', 'قدرةً على القيادة'], ['🔐', 'كتمان السر', 'كتماناً للسر'],
+  ['🛡️', 'الوفاء', 'وفاءً'], ['📚', 'حب التعلم', 'حباً للتعلم'], ['🔍', 'دقة الملاحظة', 'دقةً في الملاحظة'], ['⚡', 'النشاط', 'نشاطاً'], ['⚖️', 'العدل', 'عدلاً'], ['🥰', 'اللطف', 'لطفاً']];
+// صفات الجولة الحالية: عشر من القائمة، تُختار عند بدء جولة التقدير (st.tr.l)
+const trs = st => (st.tr && st.tr.l) || [], trait = (st, q) => TRAITS[trs(st)[q]] || TRAITS[q] || TRAITS[0], traitCount = st => trs(st).length || PER_SELF;
+
+// ---------- ذاكرة ما لُعب: حتى تتغير الأسئلة كل مرة ----------
+// كل جهاز يحفظ عنده متى ظهر كل سؤال، ويضم ما عنده إلى الغرفة في شاشة الانتظار؛ فتعرف الغرفة ما لعبته العائلة ولو تبدّل الجهاز
+const SEEN = 'fr_seen', idOf = (pre, t) => pre + Math.round(hash01(t) * 4294967296).toString(36);
+const seenHere = () => { try { const o = JSON.parse(store.get(SEEN) || '{}'); return o && typeof o === 'object' ? o : {}; } catch (e) { return {}; } };
+const seenAll = st => { const a = Object.assign({}, st.seen), b = seenHere(); Object.keys(b).forEach(k => { if (!(a[k] >= b[k])) a[k] = b[k]; }); return a; };
+let marked = '', joinedSeen = '';
+function markSeen(code, st, keeper) {
+  const T = st.turn; if (!asking(T)) return; const self = T.phase === 'sq', id = self ? idOf('t', trait(st, T.q)[1]) : qAt(st, T.q).i, at = +(self ? st.tr && st.tr.at : st.starting) || 0; if (!id || !at || marked === id + at) return; marked = id + at;
+  if (id[0] !== 'c') { const m = seenHere(); if (!(m[id] >= at)) { m[id] = at; store.set(SEEN, JSON.stringify(m)); } }
+  if (keeper && !((st.seen || {})[id] >= at)) set(R('rooms/' + code + '/seen/' + id), at).catch(console.error);
+}
+function shareSeen(code, st) {
+  const k = code + st.turn.at; if (joinedSeen === k) return; joinedSeen = k; const m = seenHere(), old = st.seen || {}, up = {};
+  Object.keys(m).forEach(id => { if (/^[qt][a-z0-9]+$/.test(id) && +m[id] && !(old[id] >= m[id])) up['rooms/' + code + '/seen/' + id] = +m[id]; }); if (Object.keys(up).length) update(ref(db), up).catch(console.error);
+}
+const mix = a => { for (let i = a.length - 1; i > 0; i--) { const j = Math.floor(Math.random() * (i + 1)), x = a[i]; a[i] = a[j]; a[j] = x; } return a; };
+// يختار n: ما لم يُلعب أولاً، ثم الأقدم فالأقدم. want: كم نريد من كل نوع، والجديد أهم من تساوي النوعين
+function fresh(pool, n, seen, want) {
+  const left = mix(pool.slice()), out = [], age = x => +seen[x.i] || 0;
+  Array.from(new Set(left.map(age))).sort((a, b) => a - b).forEach(v => [true, false].forEach(strict => left.forEach(x => {
+    if (out.length >= n || age(x) !== v || out.indexOf(x) >= 0 || (strict && want && want[x.k] <= 0)) return; out.push(x); if (want) want[x.k]--;
+  })));
+  return out;
+}
 
 // بيانات ناقصة أو غريبة في القاعدة لا يجوز أن تعطل الشاشة
 // من أُزيل من اللعبة تُحذف درجاته من النتائج القديمة، وتُحسب المراتب من جديد
@@ -105,6 +137,7 @@ function clean(st) {
   if (T.phase === 'final') { T.i = +T.i || 0; T.L = list(T.L).filter(x => ps[x.p]).map(x => x.q === undefined ? { p: x.p } : { p: x.p, q: +x.q || 0, s: +x.s || 0 }); }
   if (T.phase === 'stats') T.S = list(T.S).map(x => Object.assign({}, x, { p: list(x.p).filter(p => ps[p]) })).filter(x => x.p.length);
   if (T.phase === 'sr') { T.i = +T.i || 0; T.L = list(T.L).filter(p => ps[p]); }
+  if (st.tr) st.tr = { at: +st.tr.at || 0, l: Object.keys(st.tr.l || {}).map(k => +st.tr.l[k]).filter(n => TRAITS[n]) };
   st.cards = list(st.cards).filter(x => ps[x.p]); const cu = st.custom || {}; st.custom = Object.keys(cu).filter(k => cu[k] && cu[k].t).map(k => ({ id: k, t: String(cu[k].t), k: cu[k].k === 'neg' ? 'neg' : 'pos', l: String(cu[k].l || '') }));
   const se = {}; Object.keys(st.self || {}).forEach(k => { if (st.self[k]) se[k] = list(st.self[k]).map(x => ({ p: String(x.p), me: +x.me || 0, ot: +x.ot || 0 })); }); st.self = se;
   const res = {}; Object.keys(st.results || {}).forEach(k => { if (st.results[k]) res[k] = rows(st.results[k]); }); if (T.phase === 'reveal' && !T.back && T.res && !res[T.q]) res[T.q] = T.res; st.results = res;
@@ -133,18 +166,22 @@ function titles(st) {
   return here.map(p => { const x = got[p]; return x ? { p, q: x.q, s: x.s } : { p }; }).sort((a, b) => (a.s === undefined ? -1 : a.s) - (b.s === undefined ? -1 : b.s));
 }
 // خلط الأسئلة دون أن يتتالى أكثر من سؤالين من النوع نفسه (ما أمكن)
-function shuffled(custom, only) {
-  const mix = a => { for (let i = a.length - 1; i > 0; i--) { const j = Math.floor(Math.random() * (i + 1)); const x = a[i]; a[i] = a[j]; a[j] = x; } return a; };
-  const all = (only && custom.length ? [] : QUESTIONS.filter(q => q && q.text).map(q => ({ t: String(q.text), k: q.type === 'neg' ? 'neg' : 'pos', l: String(q.title || 'صاحب المركز الأول'), f: String(q.titleF || q.title || 'صاحبة المركز الأول') })))
-    .concat(custom.map(q => ({ t: q.t, k: q.k, l: q.l || (q.k === 'neg' ? 'بطل هذا السؤال 😈' : 'نجم هذا السؤال ⭐'), f: q.l || (q.k === 'neg' ? 'بطلة هذا السؤال 😈' : 'نجمة هذا السؤال ⭐'), c: 1 })));
+function shuffled(custom, only, seen) {
+  const own = custom.map(q => ({ t: q.t, k: q.k, l: q.l || (q.k === 'neg' ? 'بطل هذا السؤال 😈' : 'نجم هذا السؤال ⭐'), f: q.l || (q.k === 'neg' ? 'بطلة هذا السؤال 😈' : 'نجمة هذا السؤال ⭐'), c: 1, i: 'c' + q.id }));
+  const bank = QUESTIONS.filter(q => q && q.text).map(q => ({ t: String(q.text), k: q.type === 'neg' ? 'neg' : 'pos', l: String(q.title || 'صاحب المركز الأول'), f: String(q.titleF || q.title || 'صاحبة المركز الأول'), i: idOf('q', String(q.text)) }));
+  let all; if (only && own.length) all = fresh(own, PER_GAME, seen);
+  else {
+    // أسئلة العائلة الجديدة تدخل كلها أولاً، ثم نكمل العدد من أسئلة اللعبة مناصفةً بين السلبي والإيجابي
+    const first = fresh(own.filter(q => !seen[q.i]), PER_GAME, seen), neg = first.filter(q => q.k === 'neg').length, half = PER_GAME / 2;
+    all = first.concat(fresh(bank.concat(own.filter(q => seen[q.i])), PER_GAME - first.length, seen, { neg: half - neg, pos: PER_GAME - half - (first.length - neg) }));
+  }
   const pool = { neg: mix(all.filter(q => q.k === 'neg')), pos: mix(all.filter(q => q.k === 'pos')) };
   const out = [];
   while (pool.neg.length || pool.pos.length) {
-    let k = Math.random() * (pool.neg.length + pool.pos.length) < pool.neg.length ? 'neg' : 'pos';
-    const o = k === 'neg' ? 'pos' : 'neg', n = out.length;
-    if (n > 1 && out[n - 1].k === k && out[n - 2].k === k && pool[o].length) k = o;
-    if (pool[o].length > 2 * (pool[k].length + 1)) k = o;
-    if (!pool[k].length) k = o;
+    // نختار نوعاً عشوائياً، بشرط ألا يصير ثلاثة متتالية الآن ولا يضطرنا الباقي إلى ذلك لاحقاً
+    const n = out.length, other = k => (k === 'neg' ? 'pos' : 'neg'), runOf = k => (n && out[n - 1].k === k ? (n > 1 && out[n - 2].k === k ? 2 : 1) : 0);
+    const good = k => { const a = pool[k].length, b = pool[other(k)].length, run = runOf(k) + 1; return a > 0 && run < 3 && b <= 2 * a && a - 1 <= 2 * b + 2 - run; };
+    let k = Math.random() * (pool.neg.length + pool.pos.length) < pool.neg.length ? 'neg' : 'pos'; if ((!good(k) && good(other(k))) || !pool[k].length) k = other(k);
     out.push(pool[k].pop());
   }
   return out;
@@ -164,8 +201,8 @@ async function startGame(code) {
   const ids = Object.keys(st.players || {}).sort((a, b) => (st.players[a].joined || 0) - (st.players[b].joined || 0));
   if (ids.length < 2) { toast('يلزم شخصان على الأقل للبدء'); return; }
   const lock = await runTransaction(R('rooms/' + code + '/starting'), c => (c && now() - c < 5000 ? undefined : now()), { applyLocally: false }); if (!lock.committed) return;
-  const qs = shuffled(st.custom, (st.settings || {}).only), base = 'rooms/' + code + '/', up = {};
-  up[base + 'roster'] = ids; up[base + 'qs'] = qs; up[base + 'results'] = null; up[base + 'done'] = null; ['given', 'self', 'cards'].forEach(k => { up[base + k] = null; });
+  const qs = shuffled(st.custom, (st.settings || {}).only, seenAll(st)), base = 'rooms/' + code + '/', up = {};
+  up[base + 'roster'] = ids; up[base + 'qs'] = qs; up[base + 'results'] = null; up[base + 'done'] = null; ['given', 'self', 'cards', 'tr'].forEach(k => { up[base + k] = null; });
   up['answers/' + code] = null; up['live/' + code] = null;
   try { await update(ref(db), up); await turnTx(code, cur => cur.phase === 'lobby' ? newQuestion(st, 0) : undefined); }
   catch (e) { set(R('rooms/' + code + '/starting'), null).catch(() => {}); throw e; }
@@ -225,7 +262,7 @@ const toTitles = (code, st) => turnTx(code, cur => cur.phase === 'stats' ? final
 const newTrait = (st, q, wait) => { const t = { phase: 'sq', q, at: now() + LEAD + (wait || 0) }, s = +((st.settings || {}).timer || 0); if (s) t.end = t.at + s * 1000; return t; };
 async function startSelf(code, st) {
   const ids = Object.keys(st.players).sort((a, b) => (st.players[a].joined || 0) - (st.players[b].joined || 0)), b = 'rooms/' + code + '/', up = {}; if (ids.length < 2) return;
-  up[b + 'roster'] = ids; up[b + 'self'] = null; TRAITS.forEach((x, i) => { up[b + 'done/s' + i] = null; }); if (st.turn.phase === 'final') up[b + 'cards'] = st.turn.L;
+  up[b + 'roster'] = ids; up[b + 'self'] = null; up[b + 'tr'] = { at: now(), l: fresh(TRAITS.map((x, i) => ({ i: idOf('t', x[1]), n: i })), PER_SELF, seenAll(st)).map(x => x.n) }; TRAITS.forEach((x, i) => { up[b + 'done/s' + i] = null; }); if (st.turn.phase === 'final') up[b + 'cards'] = st.turn.L;
   await update(ref(db), up); await turnTx(code, cur => (cur.phase === 'final' || cur.phase === 'sr') && cur.i >= (cur.L || []).length ? newTrait(st, 0, 3600) : undefined);
 }
 async function nextTrait(code, st, finish) {
@@ -236,7 +273,7 @@ async function nextTrait(code, st, finish) {
       ids.forEach(t => { let s = 0, n = 0; ids.forEach(by => { const a = by !== t && ans[by]; if (a && typeof a[t] === 'number') { s += unpack(a[t]); n++; } }); if (n && ans[t] && typeof ans[t].me === 'number') rows.push({ p: t, me: unpack(ans[t].me), ot: r1(s / n) }); });
       await set(R('rooms/' + code + '/self/' + q), rows.length ? rows : null);
     }
-    const last = finish || q + 1 >= TRAITS.length, all = Object.assign({}, st.self, rows.length ? { [q]: rows } : {}), L = ids.filter(p => Object.keys(all).some(k => all[k].some(x => x.p === p)));
+    const last = finish || q + 1 >= traitCount(st), all = Object.assign({}, st.self, rows.length ? { [q]: rows } : {}), L = ids.filter(p => Object.keys(all).some(k => all[k].some(x => x.p === p)));
     const tx = await turnTx(code, cur => cur.phase === 'sq' && cur.q === q && !cur.paused ? (last ? { phase: 'sr', i: 0, at: now() + LEAD, L } : newTrait(st, q + 1)) : undefined);
     if (tx.committed) await remove(R('answers/' + code + '/s' + q));
   } finally { setTimeout(() => { delete busy[key]; }, 1500); }
@@ -244,12 +281,12 @@ async function nextTrait(code, st, finish) {
 const nextMirror = (code, st, all) => { const i = st.turn.i; return turnTx(code, cur => cur.phase === 'sr' && cur.i === i && i < (cur.L || []).length ? Object.assign({}, cur, { i: all ? cur.L.length : i + 1, at: now() + LEAD }) : undefined); };
 // لكل شخص: أكثر صفة رأى نفسه فيها أعلى من رأي الآخرين، وأكثر صفة رآها أقل. النسبة من المقياس كله (0–10)
 function mirror(st, p) {
-  const A = []; Object.keys(st.self || {}).forEach(q => st.self[q].forEach(x => { if (x.p === p && TRAITS[q]) A.push({ q: +q, me: x.me, ot: x.ot, d: Math.round((x.me - x.ot) * 10) }); }));
+  const A = []; Object.keys(st.self || {}).forEach(q => st.self[q].forEach(x => { if (x.p === p) A.push({ q: +q, me: x.me, ot: x.ot, d: Math.round((x.me - x.ot) * 10) }); }));
   const up = A.filter(x => x.d >= 5).sort((a, b) => b.d - a.d)[0], down = A.filter(x => x.d <= -5).sort((a, b) => a.d - b.d)[0];
   return { A, rows: [up, down].filter(Boolean), best: A.filter(x => x.ot >= 5).sort((a, b) => b.ot - a.ot)[0], gap: A.length ? A.reduce((s, x) => s + Math.abs(x.d), 0) / A.length : 1e9 };
 }
 const she = (st, p) => P(st, p).g === 'f';
-const saying = (st, p, x) => (she(st, p) ? 'ترين نفسكِ ' : 'ترى نفسكَ ') + (x.d > 0 ? 'أكثر ' : 'أقل ') + TRAITS[x.q][2] + ' بنسبة <b class="num">' + Math.abs(x.d) + '%</b> مما ' + (she(st, p) ? 'يراكِ' : 'يراكَ') + ' الآخرون';
+const saying = (st, p, x) => (she(st, p) ? 'ترين نفسكِ ' : 'ترى نفسكَ ') + (x.d > 0 ? 'أكثر ' : 'أقل ') + trait(st, x.q)[2] + ' بنسبة <b class="num">' + Math.abs(x.d) + '%</b> مما ' + (she(st, p) ? 'يراكِ' : 'يراكَ') + ' الآخرون';
 const same = (st, p) => (she(st, p) ? 'ترين نفسكِ تماماً كما يراكِ الآخرون' : 'ترى نفسكَ تماماً كما يراكَ الآخرون');
 const nextTitle = (code, st) => { const i = st.turn.i; return turnTx(code, cur => cur.phase === 'final' && cur.i === i && i < (cur.L || []).length ? Object.assign({}, cur, { i: i + 1, at: now() + LEAD }) : undefined); };
 const allTitles = code => turnTx(code, cur => cur.phase === 'final' && cur.i < (cur.L || []).length ? Object.assign({}, cur, { i: cur.L.length, at: now() + LEAD }) : undefined);
@@ -270,7 +307,7 @@ const resume = code => turnTx(code, cur => {
 });
 async function toLobby(code) {
   const b = 'rooms/' + code + '/', up = {};
-  up[b + 'turn'] = { phase: 'lobby', at: now() }; ['roster', 'qs', 'results', 'done', 'starting', 'given', 'self', 'cards'].forEach(k => { up[b + k] = null; });
+  up[b + 'turn'] = { phase: 'lobby', at: now() }; ['roster', 'qs', 'results', 'done', 'starting', 'given', 'self', 'cards', 'tr'].forEach(k => { up[b + k] = null; });
   up['answers/' + code] = null; up['live/' + code] = null; await update(ref(db), up);
 }
 // ----- روبوتات للتجربة: تقيّم وحدها، وتديرها شاشة العرض -----
@@ -480,6 +517,7 @@ function renderTV() {
     if (T.paused) tvPause(el); else ({ lobby: tvLobby, question: tvQuestion, reveal: tvReveal, final: tvFinal, stats: tvStats, sq: tvTrait, sr: tvMirror })[T.phase](el, st, T);
     tvCtl();
   }
+  if (T.phase === 'lobby') shareSeen(tv.code, st); else markSeen(tv.code, st, true);
   if (!T.paused && T.phase === 'lobby') tvCrowd(st);
   if (!T.paused && asking(T)) tvCount(st);
 }
@@ -491,14 +529,15 @@ function tvPause(el) {
 function tvLobby(el) {
   Snd.music('lobby'); tv.seen = null;
   const base = location.origin + location.pathname.replace(/index\.html$/, ''), url = base + '?room=' + tv.code, shown = base.replace(/^https?:\/\//, '').replace(/\/$/, '');
-  el.innerHTML = FULL + '<div class="band"><div class="band-in"><div id="qr"></div><div class="how"><div class="s">امسح الرمز بكاميرا هاتفك، أو افتح</div><div class="u">' + esc(shown) + '</div><div class="s" style="margin-top:.8rem">واكتب رمز الغرفة</div><div class="pin">' + pretty(tv.code) + '</div></div><div class="title">تقييم العائلة</div></div></div>' +
+  el.innerHTML = FULL + '<div class="band"><div class="band-in"><div id="qr"></div><div class="how"><div class="s">امسح الرمز بكاميرا هاتفك، أو افتح</div><div class="u">' + esc(shown) + '</div><div class="s" style="margin-top:.8rem">واكتب رمز الغرفة</div><div class="pin">' + pretty(tv.code) + '</div></div><div class="title" dir="ltr">Family Feud: Cards!</div></div></div>' +
     '<div class="stage"><div class="lob"><div class="cnt" id="cnt"></div><div class="crowd" id="crowd"></div></div></div>';
   try { new QRCode($('qr'), { text: url, width: 480, height: 480, colorDark: '#26203a', colorLight: '#ffffff', correctLevel: QRCode.CorrectLevel.M }); } catch (e) { $('qr').style.display = 'none'; }
 }
 function tvCrowd(st) {
   const box = $('crowd'); if (!box) return;
   const ps = st.players || {}, ids = Object.keys(ps).sort((a, b) => (ps[a].joined || 0) - (ps[b].joined || 0)), n = ids.length;
-  const f = n <= 6 ? 11 : n <= 10 ? 8.6 : n <= 16 ? 6.6 : 5; box.style.setProperty('--f', f + 'rem'); box.style.setProperty('--w', f * (n > 10 ? 1.55 : 1.35) + 'rem');
+  // أكبر مقاس للصور يتسع له المكان بين العدّاد وأزرار التحكم مهما كان العدد
+  const wide = n > 10 ? 1.55 : 1.35; let f = 11; while (f > 2.5 && Math.ceil(n / Math.floor(91.8 / (f * wide + 1.6))) * (f * 1.34 + 1.85) > 19.4) f -= .1; box.style.setProperty('--f', f.toFixed(2) + 'rem'); box.style.setProperty('--w', (f * wide).toFixed(2) + 'rem');
   $('cnt').textContent = n === 0 ? 'بانتظار أول المنضمين…' : (n === 1 ? 'انضم شخص واحد' : n === 2 ? 'انضم شخصان' : n <= 10 ? 'انضم ' + n + ' أشخاص' : 'انضم ' + n + ' شخصاً') + '، والمضيف يبدأ اللعبة من هاتفه';
   Array.from(box.children).forEach(c => { if (!ps[c.dataset.id]) c.remove(); });
   ids.forEach(id => {
@@ -636,9 +675,12 @@ function galaTimes(T) {
   return { b, face: b + 900, name: b + 1500, f, up, spin, land, R, ready: R + 2400, long };
 }
 function titleOf(st, x) { const q = x.q === undefined ? null : qAt(st, x.q); return { q, k: q ? q.k : 'zero', title: q ? (she(st, x.p) && q.f) || q.l : she(st, x.p) ? 'النجمة الغامضة 🕶️' : 'النجم الغامض 🕶️', text: q ? q.t : 'لم تكشف الدرجات سراً بعد' }; }
+// حجم اللقب من عرضه الحقيقي، حتى يبقى داخل بطاقته (عرضها 40 وحدة) مهما طال
+const ruler = document.createElement('canvas').getContext('2d');
+function titleSize(t) { ruler.font = '900 100px Rubik, sans-serif'; return Math.max(2.4, Math.min(4.8, 35.5 / Math.max(1, ruler.measureText(t).width / 100))).toFixed(2); }
 function titleCard(st, x) {
-  const c = titleOf(st, x), n = c.title.length;
-  return '<div class="tc ' + c.k + '"><div class="top"></div>' + faceHtml(P(st, x.p)) + '<div class="nm">' + esc(P(st, x.p).name) + '</div><div class="tt" style="--z:' + (n < 16 ? 4.8 : n < 22 ? 3.9 : 3.1) + '">' + esc(c.title) + '</div><div class="qq">' + esc(c.text) + '</div>' + (c.q ? medal(x.s, c.k) : '') + '</div>';
+  const c = titleOf(st, x);
+  return '<div class="tc ' + c.k + '"><div class="top"></div>' + faceHtml(P(st, x.p)) + '<div class="nm">' + esc(P(st, x.p).name) + '</div><div class="tt" style="--z:' + titleSize(c.title) + '">' + esc(c.title) + '</div><div class="qq">' + esc(c.text) + '</div>' + (c.q ? medal(x.s, c.k) : '') + '</div>';
 }
 function factsOf(st, p) {
   let first = 0; const m = { pos: [0, 0], neg: [0, 0] };
@@ -723,9 +765,9 @@ function tvStats(el, st, T) {
 }
 // ----- جولة التقدير: الصفات -----
 function tvTrait(el, st, T) {
-  const x = TRAITS[T.q] || TRAITS[0], N = TRAITS.length; el.classList.add('esteem');
+  const x = trait(st, T.q), N = traitCount(st); el.classList.add('esteem');
   el.innerHTML = FULL + '<div class="qbar" id="qbar" style="transform:scaleX(' + T.q / N + ')"></div>' + pinHtml() + (T.q === 0 ? '<div class="stage" id="hi"><div class="big"><div class="e">🪞</div><div class="t">جولة التقدير</div><div class="s">كيف ترى نفسك؟ وكيف يراك من يحبونك؟</div></div></div>' : '') +
-    '<div class="stage" id="stg" style="visibility:hidden"><div class="qno">جولة التقدير، الصفة ' + (T.q + 1) + ' من ' + N + '</div><div class="qcard trait"' + (x[1].length > 8 ? ' style="font-size:7rem"' : '') + '><span>' + x[0] + '</span>' + x[1] + '</div><div class="trait-s">قيّموا أنفسكم أولاً، ثم الجميع</div><div class="qfoot">' + (T.end ? '<div class="clock" id="clk"></div>' : '') + '<div class="count"><b id="cn">0</b>من <span id="ct"></span> أنهَوا التقييم</div></div></div>';
+    '<div class="stage" id="stg" style="visibility:hidden"><div class="qno">جولة التقدير، الصفة ' + (T.q + 1) + ' من ' + N + '</div><div class="qcard trait"' + (x[1].length > 8 ? ' style="font-size:' + (x[1].length > 13 ? 5.4 : 7) + 'rem"' : '') + '><span>' + x[0] + '</span>' + x[1] + '</div><div class="trait-s">قيّموا أنفسكم أولاً، ثم الجميع</div><div class="qfoot">' + (T.end ? '<div class="clock" id="clk"></div>' : '') + '<div class="count"><b id="cn">0</b>من <span id="ct"></span> أنهَوا التقييم</div></div></div>';
   Snd.music('esteem', T.q === 0); if (T.q === 0 && now() < T.at - 1500) Snd.play('start');
   atT(T.at, late => { const s = $('stg'); if (!s) return; if ($('hi')) $('hi').style.visibility = 'hidden'; s.style.visibility = ''; if (!late) { s.querySelector('.qcard').classList.add('go'); Snd.play('whoosh'); } $('qbar').style.transform = 'scaleX(' + (T.q + 1) / N + ')'; });
 }
@@ -744,9 +786,9 @@ function tvMirror(el, st, T) {
   }
   const p = L[T.i], M = mirror(st, p), H = mirrorTimes(st, T), at = (ms, fn) => atT(T.at + ms, fn), f = faceHtml(P(st, p)), X = v => 'calc((100% - 6rem)*' + v / 10 + ')';
   el.innerHTML = FULL + '<div class="stage"><div class="g-no on">' + (T.i + 1) + ' من ' + n + '</div><div class="m-who" id="mw">' + f + '<div class="nm">' + esc(P(st, p).name) + '</div></div><div class="m-rows">' +
-    (M.rows.length ? M.rows.map(x => '<div class="m-row" style="--a:' + X(x.ot) + ';--b:' + X(x.me) + ';--l:' + X(Math.min(x.ot, x.me)) + ';--w:calc((100% - 6rem)*' + Math.abs(x.me - x.ot) / 10 + ')"><div class="say"><span class="ic">' + TRAITS[x.q][0] + '</span><div>' + saying(st, p, x) + '</div></div><div class="m-trk"><div class="ln"></div><div class="gp"></div><div class="o">👥</div><div class="me">' + f + '</div></div><div class="m-leg"><span>👥 الآخرون <b class="num">' + fmt(x.ot) + '</b></span><span>' + esc(P(st, p).name) + ' <b class="num">' + fmt(x.me) + '</b></span></div></div>').join('')
+    (M.rows.length ? M.rows.map(x => '<div class="m-row" style="--a:' + X(x.ot) + ';--b:' + X(x.me) + ';--l:' + X(Math.min(x.ot, x.me)) + ';--w:calc((100% - 6rem)*' + Math.abs(x.me - x.ot) / 10 + ')"><div class="say"><span class="ic">' + trait(st, x.q)[0] + '</span><div>' + saying(st, p, x) + '</div></div><div class="m-trk"><div class="ln"></div><div class="gp"></div><div class="o">👥</div><div class="me">' + f + '</div></div><div class="m-leg"><span>👥 الآخرون <b class="num">' + fmt(x.ot) + '</b></span><span>' + esc(P(st, p).name) + ' <b class="num">' + fmt(x.me) + '</b></span></div></div>').join('')
       : '<div class="m-row eq"><div class="say"><span class="ic">🎯</span><div>' + same(st, p) + '</div></div></div>') +
-    (M.best ? '<div class="m-best" id="mbest">أجمل ما يراه الآخرون ' + (she(st, p) ? 'فيكِ' : 'فيكَ') + ': <b>' + TRAITS[M.best.q][0] + ' ' + TRAITS[M.best.q][1] + '</b> <b class="num">' + fmt(M.best.ot) + '</b></div>' : '') + '</div></div>';
+    (M.best ? '<div class="m-best" id="mbest"' + (trait(st, M.best.q)[1].length > 9 ? ' style="font-size:2.5rem"' : '') + '>أجمل ما يراه الآخرون ' + (she(st, p) ? 'فيكِ' : 'فيكَ') + ': <b>' + trait(st, M.best.q)[0] + ' ' + trait(st, M.best.q)[1] + '</b> <b class="num">' + fmt(M.best.ot) + '</b></div>' : '') + '</div></div>';
   at(0, late => { $('mw').classList.add('on'); if (!late) Snd.play('card', .8); });
   Array.from(el.querySelectorAll('.m-row')).forEach((r, i) => { const t = H.row + i * H.step; at(t, late => { r.classList.add('on'); if (!late) Snd.play('whoosh', .6); }); at(t + 1300, late => { r.classList.add('go'); if (!late) Snd.play('pop'); }); at(t + 2100, late => { r.classList.add('pc'); if (!late) Snd.play('violin', .8); }); });
   if (M.best) at(H.best, late => { $('mbest').classList.add('on'); if (!late) { Snd.play('start', .8); burst(['💛', '✨'], 6, 4.4, 38); } });
@@ -759,7 +801,7 @@ let ph = { key: '', st: null, code: '', pid: '', edit: -1, draft: {} };
 function pidFor(code) { const k = 'fr_pid_' + code; let v = store.get(k); if (!v) { v = 'p' + Math.random().toString(36).slice(2, 11); store.set(k, v); } return v; }
 
 function home() {
-  $app.innerHTML = '<div class="ph"><div class="mid"><h1>تقييم العائلة</h1><p>كل شخص يقيّم من هاتفه، والنتائج تُكشف على الشاشة الكبيرة</p>' +
+  $app.innerHTML = '<div class="ph"><div class="mid"><h1 dir="ltr">Family Feud:<br>Cards!</h1><p>كل شخص يقيّم من هاتفه، والنتائج تُكشف على الشاشة الكبيرة</p>' +
     '<button class="btn green" id="a">انضمام من الهاتف</button><button class="btn" id="b">شاشة عرض جديدة</button><button class="btn dark" id="c">شاشة إضافية لغرفة مفتوحة</button><p style="font-size:12px;opacity:.6">الإيموجي المتحركة: Noto Emoji Animation من Google (CC BY 4.0)</p></div></div>';
   $('a').onclick = () => join('');
   $('b').onclick = async () => {
@@ -834,7 +876,7 @@ function cropper(file, ok) {
 // ----- الانضمام -----
 function join(code, err) {
   const me = { emoji: '🙂', color: Math.floor(Math.random() * 10), photo: store.get('fr_photo') || null }; if (!okPhoto(me.photo)) me.photo = null;
-  $app.innerHTML = '<div class="ph"><div class="mid"><h1>تقييم العائلة</h1><form class="panel" id="f"><input class="field pin" id="c" inputmode="numeric" maxlength="7" placeholder="رمز الغرفة" value="' + esc(code) + '"><input class="field" id="n" maxlength="16" placeholder="اسمك" autocomplete="off" value="' + esc(store.get('fr_name') || '') + '"><div class="seg" id="gn"><button type="button" data-g="m">ذكر</button><button type="button" data-g="f">أنثى</button></div><div id="pp"></div><div class="err" id="e">' + esc(err || '') + '</div><button class="btn green" id="g">دخول</button></form></div></div>';
+  $app.innerHTML = '<div class="ph"><div class="mid"><h1 dir="ltr">Family Feud:<br>Cards!</h1><form class="panel" id="f"><input class="field pin" id="c" inputmode="numeric" maxlength="7" placeholder="رمز الغرفة" value="' + esc(code) + '"><input class="field" id="n" maxlength="16" placeholder="اسمك" autocomplete="off" value="' + esc(store.get('fr_name') || '') + '"><div class="seg" id="gn"><button type="button" data-g="m">ذكر</button><button type="button" data-g="f">أنثى</button></div><div id="pp"></div><div class="err" id="e">' + esc(err || '') + '</div><button class="btn green" id="g">دخول</button></form></div></div>';
   let gen = store.get('fr_g') || ''; const pg = () => document.querySelectorAll('[data-g]').forEach(b => { b.classList.toggle('on', b.dataset.g === gen); b.onclick = () => { gen = b.dataset.g; $('e').textContent = ''; pg(); }; }); pg();
   photoPicker($('pp'), () => me, d => { me.photo = d; if (d) store.set('fr_photo', d); else store.del('fr_photo'); });
   $('f').onsubmit = async ev => {
@@ -878,6 +920,7 @@ function renderPhone() {
   if (!st || !st.turn) { closeSheet(); return once('gone', () => { put(mid('👋', 'انتهت هذه الغرفة', 'شكراً لمشاركتك')); }); }
   if (!st.players || !st.players[pid]) { closeSheet(); return once('out', () => { put(mid('🚪', 'لست في هذه الغرفة', '', '<button class="btn green" id="rj">الانضمام من جديد</button>')); $('rj').onclick = () => location.reload(); }); }
   const T = st.turn, host = st.hostPid === pid, h = host ? 'h' : '', look = she(st, pid) ? 'انظري إلى الشاشة' : 'انظر إلى الشاشة';
+  if (T.phase === 'lobby') shareSeen(code, st); else markSeen(code, st, host);
   if (T.phase !== 'lobby' && ($('pv') || $('cq'))) closeSheet();
   if (T.phase === 'final' || T.phase === 'sr') ph.draft = {};
   if (T.phase === 'lobby') { ph.draft = {}; ph.edit = -1; ph.key = 'lobby'; return phoneLobby(st, host); }
@@ -908,7 +951,7 @@ function renderPhone() {
   });
   // مرحلة السؤال
   if (alive(st).indexOf(pid) < 0) return once('late' + h, () => put(bar(st) + mid('⏳', 'اللعبة بدأت قبل انضمامك', T.phase === 'sq' ? 'شاهد النتائج معهم على الشاشة' : 'ستدخل معهم ابتداءً من السؤال القادم')));
-  const K = askKey(T), self = T.phase === 'sq', cnt = '<span class="pill num">' + (T.q + 1) + ' / ' + (self ? TRAITS.length : total(st)) + '</span>';
+  const K = askKey(T), self = T.phase === 'sq', cnt = '<span class="pill num">' + (T.q + 1) + ' / ' + (self ? traitCount(st) : total(st)) + '</span>';
   const mine = st.done && st.done[K] && st.done[K][pid], form = !mine || ph.edit === K;
   if (form) { const k = 'form' + K + h + alive(st).join(); return once(k, () => phoneForm(st, T)); }
   once('sent' + K + h, () => {
@@ -943,8 +986,8 @@ const LEVELS = [[0, 'صفر!'], [2, 'ضعيف'], [4, 'قليل'], [6, 'متوس�
 const wordFor = (v, W) => { for (let i = 0; i < W.length; i++) if (v <= W[i][0]) return W[i][1]; return ''; };
 const has = (D, p) => typeof D[p] === 'number';
 function phoneForm(st, T) {
-  const K = askKey(T), self = T.phase === 'sq', q = self ? { t: TRAITS[T.q][0] + ' ' + TRAITS[T.q][1], k: 'pos' } : qAt(st, T.q), ids = (self ? ['me'] : []).concat(alive(st).filter(p => p !== ph.pid)), D = ph.draft[K] = ph.draft[K] || {}, who = p => P(st, p === 'me' ? ph.pid : p), nameOf = p => (p === 'me' ? 'أنت' : P(st, p).name);
-  put(bar(st, (T.end ? '<span class="pill num" id="pt"></span>' : '') + '<span class="pill num">' + (T.q + 1) + ' / ' + (self ? TRAITS.length : total(st)) + '</span>') + '<div class="q-ph' + (self ? ' tr' : '') + '">' + esc(q.t) + '</div><div class="scale"><span><b>0</b> ' + (self ? 'منخفض جداً' : 'لا ينطبق أبداً') + '</span><span>' + (self ? 'عالٍ جداً' : 'ينطبق تماماً') + ' <b>10</b></span></div>' +
+  const K = askKey(T), self = T.phase === 'sq', q = self ? { t: trait(st, T.q)[0] + ' ' + trait(st, T.q)[1], k: 'pos' } : qAt(st, T.q), ids = (self ? ['me'] : []).concat(alive(st).filter(p => p !== ph.pid)), D = ph.draft[K] = ph.draft[K] || {}, who = p => P(st, p === 'me' ? ph.pid : p), nameOf = p => (p === 'me' ? 'أنت' : P(st, p).name);
+  put(bar(st, (T.end ? '<span class="pill num" id="pt"></span>' : '') + '<span class="pill num">' + (T.q + 1) + ' / ' + (self ? traitCount(st) : total(st)) + '</span>') + '<div class="q-ph' + (self ? ' tr' : '') + '">' + esc(q.t) + '</div><div class="scale"><span><b>0</b> ' + (self ? 'منخفض جداً' : 'لا ينطبق أبداً') + '</span><span>' + (self ? 'عالٍ جداً' : 'ينطبق تماماً') + ' <b>10</b></span></div>' +
     ids.map((p, i) => '<div class="rate' + (i === 0 && T.q === 0 && !self ? ' hint' : '') + (p === 'me' ? ' mine' : '') + '" data-p="' + p + '"><div class="r1"><div class="who"><div class="nm">' + esc(nameOf(p)) + '</div><div class="wd">' + (p === 'me' ? 'كيف ترى نفسك؟' : i || self ? '' : 'اسحب الصورة') + '</div></div><div class="val"><button class="step" data-d="-.1" aria-label="أقل">−</button><b>؟</b><button class="step" data-d=".1" aria-label="أكثر">+</button></div></div>' +
       '<div class="trk" role="slider" tabindex="0" aria-valuemin="0" aria-valuemax="10" aria-label="تقييم ' + esc(nameOf(p)) + '"><div class="lane"><div class="fill"></div>' + '<i></i>'.repeat(9) + '</div><div class="knob">' + faceHtml(who(p)) + '</div></div></div>').join('') +
     '<button class="btn green" id="sd"></button>');
@@ -1008,7 +1051,7 @@ const CQ = 'fr_custom';
 const savedQs = () => { try { const a = JSON.parse(store.get(CQ) || '[]'); return Array.isArray(a) ? a.filter(q => q && q.t) : []; } catch (e) { return []; } };
 function customSheet() {
   let kind = 'pos';
-  $over.innerHTML = '<div class="veil" id="cq"><div class="sheet"><div class="top"><span>أسئلة عائلتنا</span><button class="mini" id="cx">تم</button></div><p style="margin:8px 0 14px;color:var(--soft);font-size:15px;line-height:1.6">أضف أسئلة خاصة بكم، وستختلط ببقية الأسئلة. لا يراها أحد غيرك قبل اللعب.</p>' +
+  $over.innerHTML = '<div class="veil" id="cq"><div class="sheet"><div class="top"><span>أسئلة عائلتنا</span><button class="mini" id="cx">تم</button></div><p style="margin:8px 0 14px;color:var(--soft);font-size:15px;line-height:1.6">أضف أسئلة خاصة بكم، وستدخل في الجولة القادمة مع أسئلة اللعبة. لا يراها أحد غيرك قبل اللعب.</p>' +
     '<div class="cf"><textarea class="field" id="ct" maxlength="110" rows="2" placeholder="مثال: أول من يهرب عند غسل الأطباق"></textarea><div class="seg" id="ck"><button type="button" data-c="pos" class="on">إيجابي 😇</button><button type="button" data-c="neg">سلبي 😈</button></div><input class="field" id="cl" maxlength="26" placeholder="اللقب (اختياري)، مثال: ملك الأطباق"><div class="err" id="ce"></div><button class="btn green" id="ca">إضافة السؤال</button></div><div id="clist"></div></div></div>';
   $('cx').onclick = closeSheet; $('cq').onclick = e => { if (e.target.id === 'cq') closeSheet(); };
   document.querySelectorAll('[data-c]').forEach(b => { b.onclick = () => { kind = b.dataset.c; document.querySelectorAll('[data-c]').forEach(x => x.classList.toggle('on', x === b)); }; });
@@ -1048,7 +1091,7 @@ async function familyCard(st, L) {
     g.fillStyle = '#26203a'; line(p.name, cxx, y0 + 23.6 * u, 700, 3.3 * u, w * .9); g.fillStyle = T.k === 'neg' ? '#6b5a0c' : T.k === 'pos' ? '#1453ab' : '#4a1fa3'; line(T.title, cxx, y0 + 28.4 * u, 900, 4.4 * u, w * .92);
     if (T.q) { const yy = y0 + ch, s = fmt(x.s); circ(cxx, yy, 6 * u, '#fff'); circ(cxx, yy, 5.4 * u, scoreColor(x.s, T.k)); g.fillStyle = '#fff'; g.direction = 'ltr'; F(600, (x.s === 10 ? 4.6 : 5.6) * u, 'Outfit'); g.fillText(s, cxx, yy + .35 * u); g.direction = 'rtl'; }
   });
-  g.fillStyle = 'rgba(255,255,255,.7)'; line('لعبة تقييم العائلة', W / 2, H - 40, 700, 28, W);
+  g.fillStyle = 'rgba(255,255,255,.7)'; line('\u200eFamily Feud: Cards!\u200e', W / 2, H - 40, 700, 28, W);
   return new Promise(ok => c.toBlob(ok, 'image/png'));
 }
 const cardOf = st => (st.turn.phase === 'final' ? st.turn.L : st.cards) || [];
@@ -1065,7 +1108,7 @@ async function showCard(st) {
 function mirrorHtml(st, p) {
   const M = mirror(st, p); if (!M.A.length) return ''; const c = v => 'calc((100% - 16px)*' + v / 10 + ')';
   return '<div class="panel mir"><div class="lab">مرآتك الكاملة، لا تظهر إلا على هاتفك</div><div class="ml"><span class="d1"></span> ' + (she(st, p) ? 'كما ترين نفسك' : 'كما ترى نفسك') + '<span class="d2"></span> كما يراك الآخرون</div>' +
-    M.A.sort((a, b) => a.q - b.q).map(x => '<div class="mr"><div class="t">' + TRAITS[x.q][0] + ' ' + TRAITS[x.q][1] + '<b class="num">' + fmt(x.me) + '</b><b class="num o">' + fmt(x.ot) + '</b></div><div class="ln"><i style="left:' + c(x.ot) + '" class="d2"></i><i style="left:' + c(x.me) + '" class="d1"></i></div></div>').join('') + '</div>';
+    M.A.sort((a, b) => a.q - b.q).map(x => '<div class="mr"><div class="t">' + trait(st, x.q)[0] + ' ' + trait(st, x.q)[1] + '<b class="num">' + fmt(x.me) + '</b><b class="num o">' + fmt(x.ot) + '</b></div><div class="ln"><i style="left:' + c(x.ot) + '" class="d2"></i><i style="left:' + c(x.me) + '" class="d1"></i></div></div>').join('') + '</div>';
 }
 // ----- لوحة المضيف -----
 function closeSheet() { $over.innerHTML = ''; }
