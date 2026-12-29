@@ -354,46 +354,85 @@ function watchdog(code, getSt, amI) {
 //  الصوت
 // =====================================================================
 const SFX = ['join', 'pop', 'whoosh', 'drum', 'fart', 'cheer', 'violin', 'tick', 'timeup', 'card', 'start', 'heart', 'impact'];
-const TRACKS = { lobby: .8, think: .62, final: .8, esteem: .72, mirror: .8 };   // esteem: تقييم جولة التقدير ، mirror: نتائجها
+// لكل موسيقى: قوتها، ولحظة العودة إلى أولها بالثواني (قبل الصمت الذي في آخر الملف)
+const TRACKS = { lobby: [.8, 181], think: [.62, 113.4], final: [.8, 204.4], esteem: [.72, 124.4], mirror: [.8, 121] };   // esteem: تقييم جولة التقدير ، mirror: نتائجها
+const SMALL = /TV|Tizen|Web0S|webOS|BRAVIA|AFT|CrKey/i.test(navigator.userAgent) || navigator.deviceMemory <= 2;   // تلفاز أو جهاز ضعيف: موسيقى أخف على ذاكرته
+const NEXT_TRACK = { lobby: 'think', think: 'final', final: 'esteem', esteem: 'mirror', mirror: 'esteem' };              // ما يُجهَّز مسبقاً حتى تبدأ كل موسيقى فوراً
+const LOUD = .86;      // هامش صغير حتى لا يتشوّه الصوت حين يجتمع التصفيق مع الموسيقى
 const FART_AT = 6200, DRUM_AT = 2165;       // لحظة الظرطة، ولحظة ضربة الطبل الأخيرة داخل الملفين (بالمللي ثانية)
+// كل الأصوات، والموسيقى معها، تُحمَّل كاملة في الذاكرة ثم تُشغَّل من محرك واحد (Web Audio) بلا مشغّل وسائط (<audio>):
+// فمشغّل الوسائط قد يوقفه الجهاز في أي لحظة ولا يعود. وفوق ذلك يراقب watch المحرك كل ثانية ويعيده إن توقف لأي سبب
 const Snd = {
-  ctx: null, out: null, sfx: null, buf: {}, live: [], tr: {}, cur: null, muted: false,
+  ctx: null, out: null, sfx: null, raw: {}, pcm: {}, busy: {}, live: [], pos: {}, cur: null, last: null, voice: null, muted: false, sick: 0,
   unlock(muted) {
-    this.muted = !!muted;
-    if (this.ctx) { this.mute(this.muted); return; }
-    const AC = window.AudioContext || window.webkitAudioContext; if (!AC) return;
-    const c = this.ctx = new AC(); this.out = c.createGain(); this.out.gain.value = this.muted ? 0 : 1;
-    this.out.connect(c.destination);
-    // المؤثرات وحدها تمر على محدِّد الصوت، والموسيقى في مسار مستقل فلا يخفضها أي مؤثر قوي
-    const lim = this.sfx = c.createDynamicsCompressor(), trim = c.createGain(); lim.threshold.value = -6; lim.ratio.value = 12; lim.knee.value = 3; lim.attack.value = .003; trim.gain.value = .8;
-    lim.connect(trim); trim.connect(this.out);
-    if (c.state === 'suspended') c.resume();
-    SFX.forEach(n => fetch('./snd-' + n + '.mp3').then(r => { if (!r.ok) throw 0; return r.arrayBuffer(); })
-      .then(b => new Promise((ok, no) => c.decodeAudioData(b, ok, no))).then(b => { this.buf[n] = b; }).catch(() => console.warn('sound missing: ' + n)));
-    Object.keys(TRACKS).forEach(n => {
-      const el = new Audio('./snd-' + n + '.mp3'); el.loop = true; el.preload = 'auto';
-      const g = c.createGain(); g.gain.value = 0;
-      try { c.createMediaElementSource(el).connect(g); } catch (e) {}
-      g.connect(this.out); this.tr[n] = { el, g };
-      const p = el.play(); if (p) p.then(() => { if (this.cur !== n) el.pause(); }).catch(() => {});   // فتح إذن التشغيل داخل الضغطة نفسها
-    });
+    this.muted = !!muted; if (this.ctx) { this.mute(this.muted); return; }
+    try { if (navigator.audioSession) navigator.audioSession.type = 'playback'; } catch (e) {}
+    if (!this.graph()) return;
+    SFX.reduce((p, n) => p.then(() => this.load(n).catch(() => console.warn('sound missing: ' + n))), Promise.resolve()).then(() => { if (!this.muted) this.ahead(); });
+    setInterval(() => this.watch(), 1000);
+    const back = () => { if (this.ctx.state !== 'running') this.sick > 8 ? this.rebuild() : this.ctx.resume().catch(() => {}); };
+    ['pointerdown', 'keydown', 'focus'].forEach(k => addEventListener(k, back)); document.addEventListener('visibilitychange', back);
   },
-  mute(m) { this.muted = m; if (this.ctx) { this.out.gain.setTargetAtTime(m ? 0 : 1, this.ctx.currentTime, .05); this.ctx.resume(); } },
+  // المؤثرات وحدها تمر على محدِّد الصوت، والموسيقى في مسار مستقل فلا يخفضها أي مؤثر قوي
+  graph() {
+    const AC = window.AudioContext || window.webkitAudioContext; if (!AC) return false;
+    const c = this.ctx = new AC(), lim = this.sfx = c.createDynamicsCompressor(), trim = c.createGain(); this.out = c.createGain(); this.out.gain.value = this.muted ? 0 : LOUD; this.out.connect(c.destination);
+    lim.threshold.value = -6; lim.ratio.value = 12; lim.knee.value = 3; lim.attack.value = .003; trim.gain.value = .8; lim.connect(trim); trim.connect(this.out);
+    if (c.state === 'suspended') c.resume().catch(() => {}); return true;
+  },
+  // تحميل ملف مع إعادة المحاولة إن انقطع الإنترنت لحظة
+  fetch(n) {
+    const go = k => fetch('./snd-' + n + '.mp3').then(r => { if (!r.ok) throw Error('HTTP ' + r.status); return r.arrayBuffer(); }).catch(e => { if (k > 5) throw e; return new Promise(ok => setTimeout(ok, 600 * Math.pow(2, k))).then(() => go(k + 1)); });
+    if (!this.raw[n]) { this.raw[n] = go(0); this.raw[n].catch(() => { delete this.raw[n]; }); } return this.raw[n];
+  },
+  load(n) {
+    if (this.pcm[n]) return Promise.resolve(this.pcm[n]); if (this.busy[n]) return this.busy[n];
+    const dec = (c, b) => new Promise((ok, no) => { const p = c.decodeAudioData(b.slice(0), ok, no); if (p && p.catch) p.catch(no); });
+    const at = (rate, b) => { const O = window.OfflineAudioContext || window.webkitOfflineAudioContext; return dec(new O(1, 1, rate), b); };
+    const p = this.busy[n] = this.fetch(n).then(b => (SMALL && TRACKS[n] ? at(32000, b) : dec(this.ctx, b)).catch(() => at(24000, b))).then(b => { this.pcm[n] = b; delete this.busy[n]; return b; }, e => { delete this.busy[n]; throw e; }); return p;
+  },
+  mute(m) { this.muted = m; if (!this.ctx) return; this.out.gain.setTargetAtTime(m ? 0 : LOUD, this.ctx.currentTime, .05); if (this.ctx.state !== 'running') this.ctx.resume().catch(() => {}); if (!m) { this.start(); this.ahead(); } },
   play(n, vol, from) {
-    if (!this.ctx || !this.buf[n]) return;
-    const s = this.ctx.createBufferSource(), g = this.ctx.createGain(); s.buffer = this.buf[n]; g.gain.value = vol === undefined ? 1 : vol;
-    s.connect(g); g.connect(this.sfx); if (from) s.start(0, from); else s.start(); this.live.push(s); s.onended = () => { this.live = this.live.filter(x => x !== s); }; return s;
+    const b = this.pcm[n]; if (!this.ctx || !b) return;
+    const s = this.ctx.createBufferSource(), g = this.ctx.createGain(), x = { s, g, end: this.ctx.currentTime + b.duration - (from || 0) }; s.buffer = b; g.gain.value = vol === undefined ? 1 : vol;
+    s.connect(g); g.connect(this.sfx); s.start(0, from || 0); this.live.push(x); s.onended = () => { this.live = this.live.filter(y => y !== x); };
   },
-  hush() { this.live.forEach(s => { try { s.stop(); } catch (e) {} }); this.live = []; },
+  // عند تغيّر المشهد: المؤثر الطويل (تصفيق، ظرطة…) يخفت سريعاً فلا يُسمع فوق مشهد لا يخصه
+  hush(left) {
+    const t = this.ctx ? this.ctx.currentTime : 0; this.live = this.live.filter(x => { if (x.end - t < (left || 0)) return true; try { x.g.gain.setTargetAtTime(0, t, .07); x.s.stop(t + .4); } catch (e) {} return false; });
+  },
+  where() { const v = this.voice; return v ? (v.off + Math.max(0, this.ctx.currentTime - v.t)) % v.len : 0; },
+  stop() {
+    const v = this.voice; if (!v) return; this.pos[v.n] = this.where(); this.voice = null; v.s.onended = null; const t = this.ctx.currentTime;
+    try { v.g.gain.cancelScheduledValues(t); v.g.gain.setTargetAtTime(0, t, .18); v.s.stop(t + 1.2); } catch (e) {}
+  },
+  // تبدأ من أولها كل مرة، إلا موسيقى التقييم فتكمل بين الأسئلة وبعد الاستراحة
   music(n, fresh) {
-    if (this.cur === n) return; const old = this.tr[this.cur], neu = this.tr[n]; this.cur = n;
-    if (!this.ctx) return; const t = this.ctx.currentTime;
-    if (old) { old.g.gain.cancelScheduledValues(t); old.g.gain.setTargetAtTime(0, t, .18); setTimeout(() => { if (this.tr[this.cur] !== old) old.el.pause(); }, 900); }
-    if (neu) {
-      if ((n !== 'think' && n !== 'esteem') || fresh) try { neu.el.currentTime = 0; } catch (e) {}   // تبدأ من أولها كل مرة، إلا موسيقى التقييم فتكمل بين الأسئلة وبعد الاستراحة
-      const p = neu.el.play(); if (p) p.catch(() => {});
-      neu.g.gain.cancelScheduledValues(t); neu.g.gain.setTargetAtTime(TRACKS[n], t + .15, .35);
-    }
+    if (this.cur === n) return; this.stop(); this.cur = n; if (n) this.last = n;
+    if (n && ((n !== 'think' && n !== 'esteem') || fresh)) this.pos[n] = 0; this.start();
+  },
+  start() {
+    const n = this.cur; if (!n || !this.ctx || this.muted || (this.voice && this.voice.n === n)) return;
+    const b = this.pcm[n]; if (!b) { this.load(n).then(() => { if (this.cur === n) this.start(); }, e => console.warn('music: ' + n, e)); return; }
+    const c = this.ctx, s = c.createBufferSource(), g = c.createGain(), len = Math.min(TRACKS[n][1], b.duration), t = c.currentTime + .12, v = this.voice = { n, s, g, t, len, off: (this.pos[n] || 0) % len };
+    s.buffer = b; s.loop = true; s.loopStart = 0; s.loopEnd = len; g.gain.value = 0; g.gain.setValueAtTime(0, c.currentTime); g.gain.setTargetAtTime(TRACKS[n][0], t, .3); s.connect(g); g.connect(this.out);
+    s.onended = () => { if (this.voice === v) { this.pos[n] = 0; this.voice = null; this.start(); } }; s.start(t, v.off); clearTimeout(this.plan); this.plan = setTimeout(() => this.ahead(), 2500);
+  },
+  // يُبقي الموسيقى الحالية والتالية فقط في الذاكرة، ويجهّز التالية قبل موعدها
+  ahead() {
+    const now1 = this.cur || this.last || 'lobby', keep = [now1, this.last, NEXT_TRACK[now1]]; Object.keys(TRACKS).forEach(n => { if (keep.indexOf(n) < 0) delete this.pcm[n]; });
+    this.load(now1).then(() => this.load(NEXT_TRACK[now1])).catch(() => {});
+  },
+  watch() {
+    const c = this.ctx; if (!c || this.muted) return; const t = c.currentTime, ok = c.state === 'running' && t !== this.seen; this.seen = t;
+    if (ok) { if (this.sick > 6) toast(''); this.sick = 0; if (this.cur && !(this.voice && this.voice.n === this.cur) && !this.busy[this.cur]) this.start(); return; }
+    this.sick++; if (c.state !== 'closed' && c.state !== 'running') c.resume().catch(() => {});
+    if (c.state === 'closed' || this.sick === 4 || this.sick % 15 === 0) this.rebuild(); if (this.sick === 7) toast('🔇 أوقف الجهاز الصوت. اضغط أي زر على هذه الشاشة ليعود', true);
+  },
+  // محرك جديد مكان المتوقف، والموسيقى تكمل من موضعها
+  rebuild() {
+    const old = this.ctx; if (this.voice) { this.pos[this.voice.n] = this.where(); this.voice.s.onended = null; this.voice = null; } this.live = [];
+    try { if (old.state !== 'closed') old.close().catch(() => {}); } catch (e) {} if (this.graph()) this.start();
   }
 };
 
@@ -509,10 +548,10 @@ function tvCtl() {
 }
 function renderTV() {
   const st = tv.st, el = $('tv'); if (!el) return;
-  if (!st || !st.turn) { tv.timers.forEach(clearTimeout); tv.key = 'gone'; Snd.music(null); el.innerHTML = FULL + '<div class="stage"><div class="big"><div class="t">انتهت هذه الغرفة</div><div class="s">افتح الرابط من جديد لإنشاء غرفة أخرى</div></div></div>'; $('ctl').innerHTML = ''; return; }
+  if (!st || !st.turn) { tv.timers.forEach(clearTimeout); tv.key = 'gone'; Snd.hush(); Snd.music(null); el.innerHTML = FULL + '<div class="stage"><div class="big"><div class="t">انتهت هذه الغرفة</div><div class="s">افتح الرابط من جديد لإنشاء غرفة أخرى</div></div></div>'; $('ctl').innerHTML = ''; return; }
   const T = st.turn, key = [T.phase, T.q, T.i, T.at, T.paused ? 1 : 0].join('|');
   if (key !== tv.key) {
-    tv.key = key; tv.timers.forEach(clearTimeout); tv.timers = []; tv.n = -1; tv.sec = null; Array.from($fly.children).forEach(e => { if (!e.querySelector || !e.querySelector('small')) e.remove(); }); bits = [];
+    tv.key = key; tv.timers.forEach(clearTimeout); tv.timers = []; Snd.hush(1); tv.n = -1; tv.sec = null; Array.from($fly.children).forEach(e => { if (!e.querySelector || !e.querySelector('small')) e.remove(); }); bits = [];
     el.className = 'tv';
     if (T.paused) tvPause(el); else ({ lobby: tvLobby, question: tvQuestion, reveal: tvReveal, final: tvFinal, stats: tvStats, sq: tvTrait, sr: tvMirror })[T.phase](el, st, T);
     tvCtl();
@@ -774,7 +813,8 @@ function tvTrait(el, st, T) {
 // ----- جولة التقدير: مرآة كل شخص -----
 function mirrorTimes(st, T) {
   const L = T.L || []; if (T.i >= L.length) return { ready: 2500 };
-  const n = Math.max(1, mirror(st, L[T.i]).rows.length); return { row: 1500, step: 4200, best: 1500 + n * 4200, ready: 1500 + n * 4200 + 1800 };
+  const M = mirror(st, L[T.i]), n = M.rows.length, best = 1500 + (n ? n * 4200 : 3000);   // بلا فروق: بطاقة واحدة «كما يراك الآخرون»
+  return { row: 1500, step: 4200, best, ready: best + (M.best ? 1800 : 300) };
 }
 function tvMirror(el, st, T) {
   const L = T.L || [], n = L.length; el.classList.add('esteem'); Snd.music('mirror');
@@ -790,8 +830,9 @@ function tvMirror(el, st, T) {
       : '<div class="m-row eq"><div class="say"><span class="ic">🎯</span><div>' + same(st, p) + '</div></div></div>') +
     (M.best ? '<div class="m-best" id="mbest"' + (trait(st, M.best.q)[1].length > 9 ? ' style="font-size:2.5rem"' : '') + '>أجمل ما يراه الآخرون ' + (she(st, p) ? 'فيكِ' : 'فيكَ') + ': <b>' + trait(st, M.best.q)[0] + ' ' + trait(st, M.best.q)[1] + '</b> <b class="num">' + fmt(M.best.ot) + '</b></div>' : '') + '</div></div>';
   at(0, late => { $('mw').classList.add('on'); if (!late) Snd.play('card', .8); });
-  Array.from(el.querySelectorAll('.m-row')).forEach((r, i) => { const t = H.row + i * H.step; at(t, late => { r.classList.add('on'); if (!late) Snd.play('whoosh', .6); }); at(t + 1300, late => { r.classList.add('go'); if (!late) Snd.play('pop'); }); at(t + 2100, late => { r.classList.add('pc'); if (!late) Snd.play('violin', .8); }); });
-  if (M.best) at(H.best, late => { $('mbest').classList.add('on'); if (!late) { Snd.play('start', .8); burst(['💛', '✨'], 6, 4.4, 38); } });
+  if (!M.rows.length) at(H.row, late => { el.querySelector('.m-row').classList.add('on'); if (!late) { Snd.play('start', .8); burst(['🎯', '✨'], 6, 4.4, 38); } });
+  else Array.from(el.querySelectorAll('.m-row')).forEach((r, i) => { const t = H.row + i * H.step; at(t, late => { r.classList.add('on'); if (!late) Snd.play('whoosh', .6); }); at(t + 1300, late => { r.classList.add('go'); if (!late) Snd.play('pop'); }); at(t + 2100, late => { r.classList.add('pc'); if (!late) Snd.play('violin', .8); }); });
+  if (M.best) at(H.best, late => { $('mbest').classList.add('on'); if (late) return; if (M.rows.length) { Snd.play('start', .8); burst(['💛', '✨'], 6, 4.4, 38); } else Snd.play('card', .8); });
 }
 
 // =====================================================================
@@ -804,6 +845,7 @@ function home() {
   $app.innerHTML = '<div class="ph"><div class="mid"><h1 dir="ltr">Family Feud:<br>Cards!</h1><p>كل شخص يقيّم من هاتفه، والنتائج تُكشف على الشاشة الكبيرة</p>' +
     '<button class="btn green" id="a">انضمام من الهاتف</button><button class="btn" id="b">شاشة عرض جديدة</button><button class="btn dark" id="c">شاشة إضافية لغرفة مفتوحة</button><p style="font-size:12px;opacity:.6">الإيموجي المتحركة: Noto Emoji Animation من Google (CC BY 4.0)</p></div></div>';
   $('a').onclick = () => join('');
+  if (innerWidth > 900) SFX.concat('lobby').reduce((p, n) => p.then(() => Snd.fetch(n).catch(() => {})), Promise.resolve());
   $('b').onclick = async () => {
     Snd.unlock(false); $('b').disabled = true;
     try {
