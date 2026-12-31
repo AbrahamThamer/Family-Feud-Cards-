@@ -11,6 +11,8 @@ import { getDatabase, ref, set, get, update, onValue, remove, runTransaction, pu
 if (!window.FAMILY && location.search.indexOf('fresh=') < 0) { location.replace(location.pathname + (location.search ? location.search + '&' : '?') + 'fresh=' + Date.now()); throw new Error('config'); }
 // عدد أسئلة الجولة الواحدة، وعدد صفات جولة التقدير الواحدة
 const PER_GAME = 20, PER_SELF = 10;
+// بعد اكتمال ظهور أي شاشة، ينتقل العرض وحده إلى التالي بعد هذه المدة (بالمللي ثانية)
+const AUTO = 15000;
 const firebaseConfig = window.FAMILY.config || {}, QUESTIONS = window.FAMILY.questions;
 
 const $app = document.getElementById('app'), $over = document.getElementById('over'), $fly = document.getElementById('fly');
@@ -193,8 +195,9 @@ function shuffled(custom, only, seen) {
 // =====================================================================
 const LEAD = 700;   // مهلة قصيرة لتبدأ كل الشاشات في اللحظة نفسها
 const newQuestion = (st, q) => { const t = { phase: 'question', q, at: now() + LEAD }; const s = +((st.settings || {}).timer || 0); if (s) t.end = t.at + s * 1000; return t; };
-function turnTx(code, fn) {
-  return runTransaction(R('rooms/' + code + '/turn'), cur => (cur === null ? null : fn(cur)), { applyLocally: false });
+// only: شرط إضافي للانتقال التلقائي (في الأسفل: autoNext)
+function turnTx(code, fn, only) {
+  return runTransaction(R('rooms/' + code + '/turn'), cur => (cur === null ? null : only && !only(cur) ? undefined : fn(cur)), { applyLocally: false });
 }
 async function startGame(code) {
   const st = clean((await get(R('rooms/' + code))).val()); if (!st || !st.turn || st.turn.phase !== 'lobby') return;
@@ -228,16 +231,16 @@ async function reveal(code, st) {
 async function admitLate(code, st) {
   const ids = alive(st), late = Object.keys(st.players || {}).filter(p => ids.indexOf(p) < 0); if (late.length) await set(R('rooms/' + code + '/roster'), ids.concat(late));
 }
-async function goNext(code, st) {
+async function goNext(code, st, only) {
   const T = st.turn; if (T.phase !== 'reveal' || T.paused) return;
-  if (T.back) { await turnTx(code, cur => cur.phase === 'reveal' && cur.back ? comeBack(cur.back) : undefined); return; }
+  if (T.back) { await turnTx(code, cur => cur.phase === 'reveal' && cur.back ? comeBack(cur.back) : undefined, only); return; }
   // من انضم متأخراً يدخل ابتداءً من السؤال القادم
   await admitLate(code, st);
-  await advance(code, st, 'reveal');
+  await advance(code, st, 'reveal', only);
 }
-async function advance(code, st, phase) {
+async function advance(code, st, phase, only) {
   const q = st.turn.q, last = q + 1 >= total(st);
-  await turnTx(code, cur => (cur.phase === phase && cur.q === q && !cur.paused && !cur.back) ? (last ? closing(st) : newQuestion(st, q + 1)) : undefined);
+  await turnTx(code, cur => (cur.phase === phase && cur.q === q && !cur.paused && !cur.back) ? (last ? closing(st) : newQuestion(st, q + 1)) : undefined, only);
 }
 const forget = (code, st) => (st.turn.phase === 'question' ? remove(R('answers/' + code + '/' + st.turn.q)) : null);
 const skip = (code, st) => advance(code, st, 'question').then(() => Promise.all([forget(code, st), admitLate(code, st)]));
@@ -251,12 +254,10 @@ function statsOf(st) {
   Object.keys(st.results || {}).forEach(q => { const a = st.results[q].filter(x => here.indexOf(x.p) >= 0); if (!a.length) return; if (!top || a[0].s > top.v) top = { k: 'top', p: a.filter(x => x.s === a[0].s).slice(0, 3).map(x => x.p), q: +q, v: a[0].s }; if (a.length > 1 && a[0].s >= 5) { const d = r1(a[0].s - a[1].s); if (!duel || d < duel.d) duel = { k: 'duel', p: [a[0].p, a[1].p], q: +q, d, v: a[0].s, w: a[1].s }; } });
   if (duel && Object.keys(st.results).length > 2) S.push(duel); if (top && top.v >= 5) S.push(top); return S;
 }
-const closing = st => { const S = statsOf(st); return S.length ? { phase: 'stats', at: now() + LEAD, S } : finale(st); };
-// كل بطاقة من بطاقات الإحصاءات تبقى هذه المدة (بالمللي ثانية) ما لم يضغط المضيف «التالي»
-const STAT_STEP = 15000;
-const statAt = T => Math.max(0, Math.min((T.S || []).length - 1, Math.floor((now() - T.at) / STAT_STEP)));
-const nextStat = (code, st) => { const T = st.turn, i = statAt(T); return i >= (T.S || []).length - 1 ? toTitles(code, st) : turnTx(code, cur => cur.phase === 'stats' && cur.at === T.at ? Object.assign({}, cur, { at: now() + LEAD - (i + 1) * STAT_STEP }) : undefined); };
-const statReady = T => T.at + statAt(T) * STAT_STEP + 3600;
+const closing = st => { const S = statsOf(st); return S.length ? { phase: 'stats', i: 0, at: now() + LEAD, S } : finale(st); };
+// الانتقال إلى i داخل المرحلة نفسها، بمؤقت جديد
+const stepTo = (cur, i) => { const t = Object.assign({}, cur, { i, at: now() + LEAD }); delete t.due; delete t.hold; return t; };
+const nextStat = (code, st, only) => { const i = st.turn.i || 0; return turnTx(code, cur => cur.phase === 'stats' && (cur.i || 0) === i ? (i + 1 < (st.turn.S || []).length ? stepTo(cur, i + 1) : finale(st)) : undefined, only); };
 const toTitles = (code, st) => turnTx(code, cur => cur.phase === 'stats' ? finale(st) : undefined);
 // ----- جولة التقدير -----
 const newTrait = (st, q, wait) => { const t = { phase: 'sq', q, at: now() + LEAD + (wait || 0) }, s = +((st.settings || {}).timer || 0); if (s) t.end = t.at + s * 1000; return t; };
@@ -278,7 +279,7 @@ async function nextTrait(code, st, finish) {
     if (tx.committed) await remove(R('answers/' + code + '/s' + q));
   } finally { setTimeout(() => { delete busy[key]; }, 1500); }
 }
-const nextMirror = (code, st, all) => { const i = st.turn.i; return turnTx(code, cur => cur.phase === 'sr' && cur.i === i && i < (cur.L || []).length ? Object.assign({}, cur, { i: all ? cur.L.length : i + 1, at: now() + LEAD }) : undefined); };
+const nextMirror = (code, st, all, only) => { const i = st.turn.i; return turnTx(code, cur => cur.phase === 'sr' && cur.i === i && i < (cur.L || []).length ? stepTo(cur, all ? cur.L.length : i + 1) : undefined, only); };
 // لكل شخص: أكثر صفة رأى نفسه فيها أعلى من رأي الآخرين، وأكثر صفة رآها أقل. النسبة من المقياس كله (0–10)
 function mirror(st, p) {
   const A = []; Object.keys(st.self || {}).forEach(q => st.self[q].forEach(x => { if (x.p === p) A.push({ q: +q, me: x.me, ot: x.ot, d: Math.round((x.me - x.ot) * 10) }); }));
@@ -288,23 +289,40 @@ function mirror(st, p) {
 const she = (st, p) => P(st, p).g === 'f';
 const saying = (st, p, x) => (she(st, p) ? 'ترين نفسكِ ' : 'ترى نفسكَ ') + (x.d > 0 ? 'أكثر ' : 'أقل ') + trait(st, x.q)[2] + ' بنسبة <b class="num">' + Math.abs(x.d) + '%</b> مما ' + (she(st, p) ? 'يراكِ' : 'يراكَ') + ' الآخرون';
 const same = (st, p) => (she(st, p) ? 'ترين نفسكِ تماماً كما يراكِ الآخرون' : 'ترى نفسكَ تماماً كما يراكَ الآخرون');
-const nextTitle = (code, st) => { const i = st.turn.i; return turnTx(code, cur => cur.phase === 'final' && cur.i === i && i < (cur.L || []).length ? Object.assign({}, cur, { i: i + 1, at: now() + LEAD }) : undefined); };
-const allTitles = code => turnTx(code, cur => cur.phase === 'final' && cur.i < (cur.L || []).length ? Object.assign({}, cur, { i: cur.L.length, at: now() + LEAD }) : undefined);
-const comeBack = b => { const t = Object.assign({}, b, { at: asking(b) ? now() + LEAD : now() - (b.ago || 1e7) }); delete t.rem; delete t.ago; if (b.rem) t.end = t.at + b.rem; return t; };
+const nextTitle = (code, st, only) => { const i = st.turn.i; return turnTx(code, cur => cur.phase === 'final' && cur.i === i && i < (cur.L || []).length ? stepTo(cur, i + 1) : undefined, only); };
+const allTitles = code => turnTx(code, cur => cur.phase === 'final' && cur.i < (cur.L || []).length ? stepTo(cur, cur.L.length) : undefined);
+const comeBack = b => { const t = Object.assign({}, b, { at: asking(b) ? now() + LEAD : now() - 1e7 }); delete t.rem; if (b.rem) t.end = t.at + b.rem; if (flows(b) && !b.hold) t.due = now() + AUTO; return t; };
 function replay(code, st, q) {
   const res = (st.results && st.results[q]) || []; q = +q;
   return turnTx(code, cur => {
     if (cur.paused || cur.phase === 'lobby') return undefined;
     let back = cur.back;
-    if (!back) { back = Object.assign({}, cur); delete back.at; delete back.end; if (cur.end) back.rem = Math.max(5000, cur.end - now()); if (cur.phase === 'stats') back.ago = now() - cur.at; }
+    if (!back) { back = Object.assign({}, cur); delete back.at; delete back.end; delete back.due; if (cur.end) back.rem = Math.max(5000, cur.end - now()); }
     return { phase: 'reveal', q, at: now() + LEAD, res, back };
   });
 }
 const pause = code => turnTx(code, cur => cur.paused || (cur.phase !== 'question' && cur.phase !== 'reveal' && cur.phase !== 'sq') ? undefined : Object.assign({}, cur, { paused: now() }));
 const resume = code => turnTx(code, cur => {
   if (!cur.paused) return undefined;
-  const d = now() - cur.paused, t = Object.assign({}, cur, { at: cur.at + d }); if (cur.end) t.end = cur.end + d; delete t.paused; return t;
+  const d = now() - cur.paused, t = Object.assign({}, cur, { at: cur.at + d }); if (cur.end) t.end = cur.end + d; if (cur.due) t.due = cur.due + d; delete t.paused; return t;
 });
+// ---------- الانتقال التلقائي ----------
+// لا يظهر له عدّاد في أي مكان. يبدأ بعد اكتمال ظهور الشاشة، ويوقفه المضيف من هاتفه ثم يكمل ما بقي منه.
+// turn.hold: ما بقي من الوقت حين أوقفه المضيف ، turn.due: موعد الانتقال بعد المتابعة
+const flows = T => T.phase === 'reveal' || T.phase === 'stats' || ((T.phase === 'final' || T.phase === 'sr') && T.i < (T.L || []).length);
+const shownAt = (st, T) => T.at + (T.phase === 'reveal' ? revealTimes(st, T).hint : T.phase === 'stats' ? 2700 : T.phase === 'final' ? galaTimes(T).ready : mirrorTimes(st, T).ready);
+const dueAt = (st, T) => T.due || shownAt(st, T) + AUTO;
+const readyAt = (st, T) => (T.phase === 'reveal' ? revealReady(st, T) : T.phase === 'stats' ? T.at + 3600 : shownAt(st, T));   // متى يُفتح زر «التالي»
+const nextStep = (code, st, only) => { const p = st.turn.phase; return p === 'reveal' ? goNext(code, st, only) : p === 'stats' ? nextStat(code, st, only) : p === 'final' ? nextTitle(code, st, only) : nextMirror(code, st, false, only); };
+function autoNext(code, st) {
+  const T = st.turn, key = code + 'auto' + T.at; if (busy[key]) return; busy[key] = 1; setTimeout(() => { delete busy[key]; }, 1500);
+  // لا ننتقل إن كان المضيف قد ضغط شيئاً في اللحظة نفسها
+  nextStep(code, st, cur => cur.at === T.at && !cur.hold && !cur.paused && (cur.due || 0) === (T.due || 0)).catch(console.error);
+}
+const holdAuto = (code, st, on) => { const at = st.turn.at; return turnTx(code, cur => {
+  if (cur.at !== at || cur.paused || !flows(cur) || !!cur.hold === on) return undefined; const t = Object.assign({}, cur);
+  if (on) { t.hold = Math.round(Math.max(300, Math.min(AUTO, dueAt(st, cur) - now()))); delete t.due; } else { t.due = Math.max(now(), shownAt(st, cur)) + cur.hold; delete t.hold; } return t;
+}); };
 async function toLobby(code) {
   const b = 'rooms/' + code + '/', up = {};
   up[b + 'turn'] = { phase: 'lobby', at: now() }; ['roster', 'qs', 'results', 'done', 'starting', 'given', 'self', 'cards', 'tr'].forEach(k => { up[b + k] = null; });
@@ -337,12 +355,13 @@ async function kick(code, st, id) {
   if (st.roster) up['rooms/' + code + '/roster'] = st.roster.filter(p => p && p !== id);
   await update(ref(db), up);
 }
-// كشف تلقائي: حين ينتهي الجميع أو ينتهي الوقت
+// كشف تلقائي: حين ينتهي الجميع أو ينتهي الوقت، وانتقال تلقائي بعد كل شاشة
 function watchdog(code, getSt, amI) {
   let fullAt = 0;
   setInterval(() => {
     const st = getSt(); if (!st || !st.turn || !amI(st)) return;
     const T = st.turn, n = alive(st).length;
+    if (flows(T) && !T.hold && !T.paused && now() > dueAt(st, T)) autoNext(code, st);
     if (!asking(T) || T.paused || now() < T.at || !n) { fullAt = 0; return; }
     const go = T.phase === 'sq' ? nextTrait : reveal;
     if (doneCount(st) >= n) { if (!fullAt) fullAt = Date.now(); if (Date.now() - fullAt > 900) go(code, st).catch(console.error); } else fullAt = 0;
@@ -527,10 +546,7 @@ function tvMute() { Snd.unlock(!Snd.muted); Snd.mute(Snd.muted); tvCtl(); }
 function tvFull() { const d = document, e = d.documentElement; if (d.fullscreenElement || d.webkitFullscreenElement) (d.exitFullscreen || d.webkitExitFullscreen).call(d); else { const f = e.requestFullscreen || e.webkitRequestFullscreen; if (f) f.call(e); } }
 function tvMain() {
   const st = tv.st, T = st.turn;
-  if (T.paused) run(resume(tv.code)); else if (T.phase === 'lobby') run(startGame(tv.code)); else if (T.phase === 'reveal' && now() > revealReady(st, T)) run(goNext(tv.code, st));
-  else if (T.phase === 'final' && T.i < (T.L || []).length && now() > T.at + galaTimes(T).ready) run(nextTitle(tv.code, st));
-  else if (T.phase === 'stats' && now() > statReady(T)) run(nextStat(tv.code, st));
-  else if (T.phase === 'sr' && T.i < (T.L || []).length && now() > T.at + mirrorTimes(st, T).ready) run(nextMirror(tv.code, st));
+  if (T.paused) run(resume(tv.code)); else if (T.phase === 'lobby') run(startGame(tv.code)); else if (flows(T) && now() > readyAt(st, T)) run(nextStep(tv.code, st));
 }
 function tvCtl() {
   const c = $('ctl'), T = tv.st && tv.st.turn; if (!c || !T) return;
@@ -795,18 +811,18 @@ const STAT = {
 };
 
 function tvStats(el, st, T) {
-  Snd.music('final'); const S = T.S || [];
+  Snd.music('final'); const S = T.S || [], n = Math.min(T.i || 0, S.length - 1), from = Math.max(0, n - 1);   // السابقة تبقى خلفية تنزلق الجديدة فوقها
   if (now() > T.at + 400) { el.classList.add('instant'); setTimeout(() => el.classList.remove('instant'), 60); }
-  el.innerHTML = FULL + S.map((x) => {
+  el.innerHTML = FULL + S.slice(from, n + 1).map((x) => {
     const m = STAT[x.k] || STAT.top, q = x.q === undefined ? null : qAt(st, x.q), who = x.p.map(p => faceHtml(P(st, p))), names = x.p.map(p => P(st, p).name).join(' و');
     const body = x.k === 'duel' ? '<div class="vs">' + [0, 1].map(j => '<div class="side">' + (who[j] || '') + '<div class="nm"' + (P(st, x.p[j]).name.length > 12 ? ' style="font-size:3.2rem"' : '') + '>' + esc(P(st, x.p[j]).name) + '</div>' + medal(j ? x.w : x.v, q.k) + '</div>').join('<div class="x">' + (x.d ? 'الفارق<b class="num">' + fmt(x.d) + '</b>' : 'تعادل!') + '</div>') + '</div>'
       : '<div class="solo' + (x.p.length > 1 ? ' many' : '') + '"><div class="fs">' + who.join('') + '</div><div class="tx"><div class="nm" style="font-size:' + Math.min(x.p.length > 1 ? 5 : 7, (x.p.length > 1 ? 88 : 42) / (.47 * names.length)) + 'rem">' + esc(names) + '</div>' + (q ? '' : '<div class="sm">متوسط الرضا عن الجميع</div>') + '</div>' + medal(x.v, q ? q.k : 'pos') + '</div>';
     return '<div class="sl ' + m[3] + '"><div class="stage"><div class="st-h"><span>' + m[0] + '</span>' + ((x.p.every(p => she(st, p)) && m[4]) || m[1]) + '</div><div class="st-s">' + (q ? '«' + esc(q.t) + '»' : m[2]) + '</div><div class="st-b">' + body + '</div></div></div>';
   }).join('');
   Array.from(el.querySelectorAll('.sl')).forEach((s, i) => {
-    const t = T.at + i * STAT_STEP;
-    atT(t, late => { s.classList.add('on'); if (!late) Snd.play('whoosh', .8); }); atT(t + 700, late => { s.classList.add('h'); if (!late) Snd.play('card', .8); });
-    atT(t + 2700, late => { s.classList.add('b'); if (late) return; Snd.play('impact', .7); const k = S[i].k; if (k !== 'hard') confetti(k === 'top' ? 70 : 40); });
+    if (from + i < n) { ['on', 'h', 'b', 'instant'].forEach(k => s.classList.add(k)); return; }
+    atT(T.at, late => { s.classList.add('on'); if (!late) Snd.play('whoosh', .8); }); atT(T.at + 700, late => { s.classList.add('h'); if (!late) Snd.play('card', .8); });
+    atT(T.at + 2700, late => { s.classList.add('b'); if (late) return; Snd.play('impact', .7); const k = S[n].k; if (k !== 'hard') confetti(k === 'top' ? 70 : 40); });
   });
 }
 // ----- جولة التقدير: الصفات -----
@@ -965,7 +981,7 @@ const mid = (e, t, s, more) => '<div class="mid"><div style="font-size:74px;line
 
 function renderPhone() {
   const st = ph.st, code = ph.code, pid = ph.pid;
-  const once = (k, fn) => { if (ph.key !== k) { ph.key = k; fn(); } };
+  const once = (k, fn) => { if (ph.key !== k) { ph.key = k; fn(); } holdLabel(); };
   if (!st || !st.turn) { closeSheet(); return once('gone', () => { put(mid('👋', 'انتهت هذه الغرفة', 'شكراً لمشاركتك')); }); }
   if (!st.players || !st.players[pid]) { closeSheet(); return once('out', () => { put(mid('🚪', 'لست في هذه الغرفة', '', '<button class="btn green" id="rj">الانضمام من جديد</button>')); $('rj').onclick = () => location.reload(); }); }
   const T = st.turn, host = st.hostPid === pid, h = host ? 'h' : '', look = she(st, pid) ? 'انظري إلى الشاشة' : 'انظر إلى الشاشة';
@@ -979,24 +995,28 @@ function renderPhone() {
     if (!host) return; $('sf').onclick = () => { $('sf').disabled = true; run(startSelf(code, ph.st)); setTimeout(() => { if ($('sf')) $('sf').disabled = false; }, 4000); };
     $('ng').onclick = () => { if (confirm('العودة إلى شاشة الانتظار لبدء لعبة جديدة؟')) run(toLobby(code)); }; $('wr').onclick = () => { if (confirm('ستُحذف الصور والأسماء والنتائج نهائياً. احفظوا بطاقة العائلة أولاً إن أردتم. متابعة؟')) run(wipeRoom(code)); };
   };
-  const step = (at, fn) => { ph.nextAt = at; $('nx').onclick = () => { $('nx').disabled = true; ph.nextAt = now() + 5000; run(fn()); }; };
+  // زرّا المضيف: «التالي» لمن لا يريد الانتظار ، و«إيقاف / متابعة» للانتقال التلقائي
+  const nextBtns = lbl => (host ? '<div class="nxr"><button class="btn green" id="nx" disabled>' + lbl + '</button><button class="btn" id="hd"></button></div>' : '');
+  const step = () => {
+    if (!host) return; ph.nextAt = readyAt(st, T); $('nx').onclick = () => { $('nx').disabled = true; ph.nextAt = now() + 5000; run(nextStep(code, ph.st)); };
+    $('hd').onclick = () => { $('hd').disabled = true; const free = () => { if ($('hd')) $('hd').disabled = false; }; run(holdAuto(code, ph.st, !ph.st.turn.hold)).then(free); setTimeout(free, 3000); };
+  };
   if (T.phase === 'stats') return once('stats' + T.at + h, () => {
-    put(bar(st) + mid('📊', 'أرقام من لعبتكم', look, reactHtml() + (host ? '<button class="btn green" id="nx" disabled>البطاقة التالية</button>' : ''))); bindReacts(); if (host) step(statReady(T), () => nextStat(code, ph.st));
+    put(bar(st) + mid('📊', 'أرقام من لعبتكم', look, reactHtml() + nextBtns((T.i || 0) + 1 < (T.S || []).length ? 'البطاقة التالية' : 'إلى الألقاب'))); bindReacts(); step();
   });
   if (T.phase === 'final') return once('final' + T.i + '|' + T.at + h, () => {
     const L = T.L || [], n = L.length, more = T.i < n, mineNow = more && L[T.i].p === pid;
-    put(bar(st, more ? '<span class="pill num">' + (T.i + 1) + ' / ' + n + '</span>' : '') + mid(mineNow ? '🔦' : '🏆', mineNow ? 'الأضواء عليك الآن!' : more ? look : 'هذه ألقاب العائلة', '', reactHtml() + (more ? (host ? '<button class="btn green" id="nx" disabled>' + (T.i + 1 < n ? 'اللقب التالي' : 'عرض كل البطاقات') + '</button>' : '') : endBtns() + cardHtml(st)))); bindReacts();
-    if (!more) { bindEnd(); showCard(st); } else if (host) step(T.at + galaTimes(T).ready, () => nextTitle(code, ph.st));
+    put(bar(st, more ? '<span class="pill num">' + (T.i + 1) + ' / ' + n + '</span>' : '') + mid(mineNow ? '🔦' : '🏆', mineNow ? 'الأضواء عليك الآن!' : more ? look : 'هذه ألقاب العائلة', '', reactHtml() + (more ? nextBtns(T.i + 1 < n ? 'اللقب التالي' : 'عرض كل البطاقات') : endBtns() + cardHtml(st)))); bindReacts();
+    if (!more) { bindEnd(); showCard(st); } else step();
   });
   if (T.phase === 'sr') return once('sr' + T.i + '|' + T.at + h, () => {
     const L = T.L || [], n = L.length, more = T.i < n, at = L.indexOf(pid), mineNow = more && at === T.i, seen = at >= 0 && T.i > at;
-    put(bar(st, more ? '<span class="pill num">' + (T.i + 1) + ' / ' + n + '</span>' : '') + mid('🪞', mineNow ? 'هذه مرآتك الآن!' : more ? look : 'انتهت جولة التقدير', '', reactHtml() + (more ? (host ? '<button class="btn green" id="nx" disabled>التالي</button>' : '') : endBtns(true)) + (seen ? mirrorHtml(st, pid) : '') + (more ? '' : cardHtml(st)))); bindReacts();
-    if (!more) { bindEnd(); showCard(st); } else if (host) step(T.at + mirrorTimes(st, T).ready, () => nextMirror(code, ph.st));
+    put(bar(st, more ? '<span class="pill num">' + (T.i + 1) + ' / ' + n + '</span>' : '') + mid('🪞', mineNow ? 'هذه مرآتك الآن!' : more ? look : 'انتهت جولة التقدير', '', reactHtml() + (more ? nextBtns('التالي') : endBtns(true)) + (seen ? mirrorHtml(st, pid) : '') + (more ? '' : cardHtml(st)))); bindReacts();
+    if (!more) { bindEnd(); showCard(st); } else step();
   });
   if (T.phase === 'reveal') return once('rev' + T.q + T.at + h, () => {
     const lbl = T.back ? 'رجوع إلى حيث كنا' : T.q + 1 >= total(st) ? 'عرض الألقاب' : 'السؤال التالي';
-    put(bar(st, '<span class="pill num">' + (T.q + 1) + ' / ' + total(st) + '</span>') + mid('📺', look, '', reactHtml() + (host ? '<button class="btn green" id="nx" disabled>' + lbl + '</button>' : ''))); bindReacts();
-    if (host) { ph.nextAt = revealReady(st, T); $('nx').onclick = () => run(goNext(code, ph.st)); }
+    put(bar(st, '<span class="pill num">' + (T.q + 1) + ' / ' + total(st) + '</span>') + mid('📺', look, '', reactHtml() + nextBtns(lbl))); bindReacts(); step();
   });
   // مرحلة السؤال
   if (alive(st).indexOf(pid) < 0) return once('late' + h, () => put(bar(st) + mid('⏳', 'اللعبة بدأت قبل انضمامك', T.phase === 'sq' ? 'شاهد النتائج معهم على الشاشة' : 'ستدخل معهم ابتداءً من السؤال القادم')));
@@ -1079,9 +1099,12 @@ async function send(q) {
   try { await update(ref(db), up); renderPhone(); } catch (e) { console.error(e); ph.edit = was; toast('لم يصل تقييمك، حاول مرة أخرى'); if ($('sd')) $('sd').disabled = false; }
   ph.sending = false;
 }
+function holdLabel() {
+  const b = $('hd'), T = ph.st && ph.st.turn; if (!b || !T) return; const on = T.hold ? '1' : '0'; if (b.dataset.on === on) return;
+  b.dataset.on = on; b.className = 'btn ' + (T.hold ? 'yellow' : 'light'); b.innerHTML = '<i class="' + (T.hold ? 'pl' : 'ps') + '"></i>' + (T.hold ? 'متابعة' : 'إيقاف'); b.setAttribute('aria-label', T.hold ? 'متابعة الانتقال التلقائي' : 'إيقاف الانتقال التلقائي');
+}
 function phoneTick() {
   const T = ph.st && ph.st.turn; if (!T || T.paused) return;
-  if (T.phase === 'stats' && $('nx')) { const end = statAt(T) >= (T.S || []).length - 1, s = end ? 'إلى الألقاب' : 'البطاقة التالية'; if ($('nx').textContent !== s) $('nx').textContent = s; if (!$('nx').disabled && now() < statReady(T)) { $('nx').disabled = true; ph.nextAt = statReady(T); } }
   if ($('nx') && $('nx').disabled && now() > ph.nextAt) $('nx').disabled = false;
   if (asking(T) && T.end) {
     const s = Math.max(0, Math.ceil((T.end - Math.max(now(), T.at)) / 1000)), e = $('pt'); if (e) { e.textContent = s; e.classList.toggle('hot', s <= 5); }
