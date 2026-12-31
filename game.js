@@ -33,7 +33,7 @@ const store = {
 };
 const digits = s => String(s).replace(/[٠-٩]/g, d => '٠١٢٣٤٥٦٧٨٩'.indexOf(d)).replace(/[۰-۹]/g, d => '۰۱۲۳۴۵۶۷۸۹'.indexOf(d)).replace(/[^0-9]/g, '');
 const pretty = c => c.slice(0, 3) + ' ' + c.slice(3);
-const fmt = n => Number(n).toFixed(1);
+const fmt = n => { const t = Number(n).toFixed(1); return t === '10.0' ? '10' : t; };   // الدرجة الكاملة 10 وليست 10.0
 const r1 = n => Math.round(n * 10) / 10;
 const EMOJIS = ['🦊', '🐼', '🦁', '🐸', '🐙', '🦄', '🐯', '🐨', '🐵', '🐧', '🦉', '🐳', '🐝', '🐲', '🐰', '🐢', '🐻', '🐬', '🦜', '🐷'];
 const COLORS = ['#e0344b', '#1c6fe0', '#f5b61a', '#27973c', '#d6409f', '#ef7a1a', '#12a5a5', '#8a5cf0', '#7d8b1f', '#5b6b8c'];
@@ -77,7 +77,7 @@ const scoreHtml = (s, kind) => '<div class="score" style="--c:' + scoreColor(s, 
 // قواعد قاعدة البيانات المنشورة تقبل من 1 إلى 10، فنحفظ المقياس 0–10 داخلها: 0 ← 1 و 10 ← 10
 const pack = v => Math.round((1 + v * .9) * 100) / 100, unpack = x => r1((x - 1) / .9);
 // دائرة الدرجة الكبيرة
-const medal = (s, kind) => '<div class="medal' + (s === 10 ? ' ten' : '') + '" style="--c:' + scoreColor(s, kind) + '"><span>' + fmt(s) + '</span></div>';
+const medal = (s, kind) => '<div class="medal" style="--c:' + scoreColor(s, kind) + '"><span>' + fmt(s) + '</span></div>';
 const okPhoto = p => typeof p === 'string' && /^data:image\/(jpeg|png|webp);base64,[A-Za-z0-9+/=]+$/.test(p);
 function faceHtml(p, cls) {
   p = p || {};
@@ -503,6 +503,7 @@ const atT = (T, fn) => { const d = T - now(); if (d < -400) fn(true); else wait(
 const fit = (t, a) => { const n = t.length; return (n < 34 ? a : n < 55 ? a * .86 : n < 85 ? a * .74 : n < 130 ? a * .6 : a * .48) + 'rem'; };
 
 function runTV(code) {
+  if (document.fonts && document.fonts.load) ['600 100px Outfit', '900 100px Rubik'].forEach(f => document.fonts.load(f).catch(() => {}));   // جاهزة قبل أول قياس
   tv.code = code; document.title = 'شاشة العرض'; tvUnits(); addEventListener('resize', tvUnits); keepAwake(); preload();
   $app.innerHTML = '<div class="tv" id="tv"></div><div class="tv-ctl show" id="ctl"></div>';
   history.replaceState(null, '', location.pathname + '?tv=' + code);
@@ -610,6 +611,12 @@ function tvClock() {
 // بالمسافة نفسها وبالتوقيت نفسه: الصورة واسمها يميناً، والدرجة يساراً، ومركزاهما على خط أفقي واحد دائماً
 const SPLIT = { scale: .86, name: .62, dx: 21, move: { duration: 1150, delay: 170, easing: 'cubic-bezier(.68,0,.14,1)', fill: 'both' }, size: { duration: 760, easing: 'cubic-bezier(.4,0,.2,1)', fill: 'both' } };
 const remPx = () => parseFloat(getComputedStyle(document.documentElement).fontSize);
+// لحظة ظهور الدرجة تُكتب من عشرة على سطر واحد وبحجم واحد (7.4/10)، بأكبر مقاس تتسع له الدائرة.
+// وحين تستقر في شريط اللاعب تتلاشى «/10» ويكبر الرقم وحده إلى حجمه المعتاد (في style.css: ‎.medal.of)
+function medalOf10(s, kind) {
+  ruler.font = '600 100px Outfit, sans-serif'; const w = t => ruler.measureText(t).width / 100, a = w(fmt(s)), b = w('/10'), gap = .055, f = .818 / Math.sqrt(Math.pow(a + gap + b, 2) + .5);
+  return '<div class="medal of" style="--c:' + scoreColor(s, kind) + ';--f:' + f.toFixed(4) + ';--nx:' + (-(gap + b) / 2 * f).toFixed(4) + ';--ox:' + ((a + gap) / 2 * f).toFixed(4) + '"><span class="v">' + fmt(s) + '</span><span class="o">/10</span></div>';
+}
 function layoutWinner(win) {
   // الاسم بأكبر حجم يتسع له مكانه بعد الانزياح، ثم يوسَّط الكل عمودياً تحت السؤال
   const nm = win.querySelector('.nm'), sp = nm.firstChild, u = remPx(), many = win.classList.contains('many'); let f = many ? 5 : 11; nm.style.fontSize = f + 'rem';
@@ -672,7 +679,7 @@ function tvReveal(el, st, T) {
   el.classList.add(M.neg ? 'neg' : 'pos');
   el.innerHTML = FULL + '<div class="wipe" id="wipe"></div><div class="stage"><div class="rq" id="rq" style="font-size:' + fit(q.t, 5.6) + '">' + esc(q.t) + '</div><div class="qtop" id="qt"><span style="font-size:' + (qlen < 45 ? 3.2 : qlen < 68 ? 2.8 : 2.2) + 'rem">' + esc(q.t) + '</span></div>' +
     '<div class="build" id="bld"><div class="roul" id="rl">' + alive(st).map(p => faceHtml(P(st, p))).join('') + '<div class="qm">؟</div></div><div class="t">والمركز الأول…</div></div>' +
-    (W.length ? '<div class="win' + (tie > 2 ? ' many' : '') + '" id="win" style="--ff:' + ff + 'rem"><div class="bg"></div><div class="bx"><canvas class="aura" id="aura"></canvas><div class="bs">' + medal(W[0].s, q.k) + '</div></div><div class="wx"><div class="ws"><div class="faces">' + shownW.map(w => faceHtml(P(st, w.p))).join('') + (tie > 4 ? '<div class="face more"><span>+' + (tie - 3) + '</span></div>' : '') + '</div><div class="nm"><span>' + esc(wname) + '</span></div></div></div></div>'
+    (W.length ? '<div class="win' + (tie > 2 ? ' many' : '') + '" id="win" style="--ff:' + ff + 'rem"><div class="bg"></div><div class="bx"><canvas class="aura" id="aura"></canvas><div class="bs">' + medalOf10(W[0].s, q.k) + '</div></div><div class="wx"><div class="ws"><div class="faces">' + shownW.map(w => faceHtml(P(st, w.p))).join('') + (tie > 4 ? '<div class="face more"><span>+' + (tie - 3) + '</span></div>' : '') + '</div><div class="nm"><span>' + esc(wname) + '</span></div></div></div></div>'
       : '<div class="big" id="win" style="visibility:hidden"><div class="e">' + (zero ? '😅' : '🤷') + '</div><div class="t">' + (zero ? 'صفر للجميع!' : 'لم يقيّم أحد هذا السؤال') + '</div>' + (zero ? '<div class="s">لا أحد يستحق المركز الأول هنا</div>' : '') + '</div>') +
     '<div class="rest" id="rest" style="--h:' + h + 'rem;width:' + wide + 'rem;left:' + (100 - wide) / 2 + 'rem;top:28.6rem;grid-template-columns:repeat(' + cols + ',minmax(0,1fr));grid-template-rows:repeat(' + rows + ',' + h + 'rem)">' +
     O.map(x => '<div class="row"><div class="rk">' + x.r + '</div>' + faceHtml(P(st, x.p)) + '<div class="nm"' + (cols > 1 && P(st, x.p).name.length > 11 ? ' style="--k:.33"' : '') + '>' + esc(P(st, x.p).name) + '</div>' + scoreHtml(x.s, q.k) + '</div>').join('') + '</div></div>';
@@ -1131,7 +1138,7 @@ async function familyCard(st, L) {
     circ(cxx, cy, R0 + .8 * u, '#fff'); circ(cxx, cy, R0, COLORS[(p.color | 0) % COLORS.length]);
     if (pics[i]) { g.save(); g.beginPath(); g.arc(cxx, cy, R0, 0, 6.2832); g.clip(); g.drawImage(pics[i], cxx - R0, cy - R0, R0 * 2, R0 * 2); g.restore(); } else { F(400, 9.4 * u); g.fillStyle = '#000'; g.fillText(p.emoji || '🙂', cxx, cy + .5 * u); }
     g.fillStyle = '#26203a'; line(p.name, cxx, y0 + 23.6 * u, 700, 3.3 * u, w * .9); g.fillStyle = T.k === 'neg' ? '#6b5a0c' : T.k === 'pos' ? '#1453ab' : '#4a1fa3'; line(T.title, cxx, y0 + 28.4 * u, 900, 4.4 * u, w * .92);
-    if (T.q) { const yy = y0 + ch, s = fmt(x.s); circ(cxx, yy, 6 * u, '#fff'); circ(cxx, yy, 5.4 * u, scoreColor(x.s, T.k)); g.fillStyle = '#fff'; g.direction = 'ltr'; F(600, (x.s === 10 ? 4.6 : 5.6) * u, 'Outfit'); g.fillText(s, cxx, yy + .35 * u); g.direction = 'rtl'; }
+    if (T.q) { const yy = y0 + ch, s = fmt(x.s); circ(cxx, yy, 6 * u, '#fff'); circ(cxx, yy, 5.4 * u, scoreColor(x.s, T.k)); g.fillStyle = '#fff'; g.direction = 'ltr'; F(600, 5.6 * u, 'Outfit'); g.fillText(s, cxx, yy + .35 * u); g.direction = 'rtl'; }
   });
   g.fillStyle = 'rgba(255,255,255,.7)'; line('\u200eFamily Feud: Cards!\u200e', W / 2, H - 40, 700, 28, W);
   return new Promise(ok => c.toBlob(ok, 'image/png'));
