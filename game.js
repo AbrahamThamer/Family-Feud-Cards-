@@ -33,7 +33,7 @@ const store = {
 };
 const digits = s => String(s).replace(/[٠-٩]/g, d => '٠١٢٣٤٥٦٧٨٩'.indexOf(d)).replace(/[۰-۹]/g, d => '۰۱۲۳۴۵۶۷۸۹'.indexOf(d)).replace(/[^0-9]/g, '');
 const pretty = c => c.slice(0, 3) + ' ' + c.slice(3);
-const fmt = n => { const t = Number(n).toFixed(1); return t === '10.0' ? '10' : t; };   // الدرجة الكاملة 10 وليست 10.0
+const fmt = n => Number(n).toFixed(1).replace('.0', '');   // العدد الصحيح يُكتب وحده: 5 وليس 5.0
 const r1 = n => Math.round(n * 10) / 10;
 const EMOJIS = ['🦊', '🐼', '🦁', '🐸', '🐙', '🦄', '🐯', '🐨', '🐵', '🐧', '🦉', '🐳', '🐝', '🐲', '🐰', '🐢', '🐻', '🐬', '🦜', '🐷'];
 const COLORS = ['#e0344b', '#1c6fe0', '#f5b61a', '#27973c', '#d6409f', '#ef7a1a', '#12a5a5', '#8a5cf0', '#7d8b1f', '#5b6b8c'];
@@ -614,7 +614,7 @@ const remPx = () => parseFloat(getComputedStyle(document.documentElement).fontSi
 // لحظة ظهور الدرجة تُكتب من عشرة على سطر واحد وبحجم واحد (7.4/10)، بأكبر مقاس تتسع له الدائرة.
 // وحين تستقر في شريط اللاعب تتلاشى «/10» ويكبر الرقم وحده إلى حجمه المعتاد (في style.css: ‎.medal.of)
 function medalOf10(s, kind) {
-  ruler.font = '600 100px Outfit, sans-serif'; const w = t => ruler.measureText(t).width / 100, a = w(fmt(s)), b = w('/10'), gap = .055, f = .818 / Math.sqrt(Math.pow(a + gap + b, 2) + .5);
+  ruler.font = '600 100px Outfit, sans-serif'; const w = t => ruler.measureText(t).width / 100, a = w(fmt(s)), b = w('/10'), gap = .055, f = Math.min(.315, .818 / Math.sqrt(Math.pow(a + gap + b, 2) + .5));
   return '<div class="medal of" style="--c:' + scoreColor(s, kind) + ';--f:' + f.toFixed(4) + ';--nx:' + (-(gap + b) / 2 * f).toFixed(4) + ';--ox:' + ((a + gap) / 2 * f).toFixed(4) + '"><span class="v">' + fmt(s) + '</span><span class="o">/10</span></div>';
 }
 function layoutWinner(win) {
