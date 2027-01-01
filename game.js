@@ -167,15 +167,23 @@ function titles(st) {
   // التشويق يتصاعد: الأعلى درجة يأتي أخيراً
   return here.map(p => { const x = got[p]; return x ? { p, q: x.q, s: x.s } : { p }; }).sort((a, b) => (a.s === undefined ? -1 : a.s) - (b.s === undefined ? -1 : b.s));
 }
+// ---------- مجموعات الأسئلة ----------
+// مجموعات ثابتة بترتيب questions.js: الأولى أول 10 سلبية مع أول 10 إيجابية، والثانية العشر التالية من كل نوع، وهكذا
+const BANK = QUESTIONS.filter(q => q && q.text).map(q => ({ t: String(q.text), k: q.type === 'neg' ? 'neg' : 'pos', l: String(q.title || 'صاحب المركز الأول'), f: String(q.titleF || q.title || 'صاحبة المركز الأول'), i: idOf('q', String(q.text)) }));
+const GROUPS = (() => { const n = Math.max(1, Math.round(BANK.length / PER_GAME)), cut = (k, g) => { const a = BANK.filter(q => q.k === k); return a.slice(Math.floor(g * a.length / n), Math.floor((g + 1) * a.length / n)); }; return Array.from({ length: n }, (x, g) => cut('neg', g).concat(cut('pos', g))); })();
+// اختيار المضيف: 'own' أسئلة العائلة وحدها ، رقم المجموعة ، 0 تلقائي
+const chosen = st => { const s = st.settings || {}; return s.only && st.custom.length ? 'own' : GROUPS[s.set - 1] ? +s.set : 0; };
+
 // خلط الأسئلة دون أن يتتالى أكثر من سؤالين من النوع نفسه (ما أمكن)
-function shuffled(custom, only, seen) {
+function shuffled(custom, only, seen, group) {
   const own = custom.map(q => ({ t: q.t, k: q.k, l: q.l || (q.k === 'neg' ? 'بطل هذا السؤال 😈' : 'نجم هذا السؤال ⭐'), f: q.l || (q.k === 'neg' ? 'بطلة هذا السؤال 😈' : 'نجمة هذا السؤال ⭐'), c: 1, i: 'c' + q.id }));
-  const bank = QUESTIONS.filter(q => q && q.text).map(q => ({ t: String(q.text), k: q.type === 'neg' ? 'neg' : 'pos', l: String(q.title || 'صاحب المركز الأول'), f: String(q.titleF || q.title || 'صاحبة المركز الأول'), i: idOf('q', String(q.text)) }));
   let all; if (only && own.length) all = fresh(own, PER_GAME, seen);
+  // مجموعة اختارها المضيف: كل أسئلتها كما هي، ومعها أسئلة العائلة التي لم تُلعب بعد
+  else if (GROUPS[group - 1]) all = GROUPS[group - 1].concat(own.filter(q => !seen[q.i]));
   else {
-    // أسئلة العائلة الجديدة تدخل كلها أولاً، ثم نكمل العدد من أسئلة اللعبة مناصفةً بين السلبي والإيجابي
-    const first = fresh(own.filter(q => !seen[q.i]), PER_GAME, seen), neg = first.filter(q => q.k === 'neg').length, half = PER_GAME / 2;
-    all = first.concat(fresh(bank.concat(own.filter(q => seen[q.i])), PER_GAME - first.length, seen, { neg: half - neg, pos: PER_GAME - half - (first.length - neg) }));
+    // تلقائي: أول مجموعة لم يُلعب منها شيء. وإن لم توجد، أو كانت هناك أسئلة جديدة للعائلة (تدخل كلها أولاً)، نكمل العدد بما لم يُلعب مناصفةً بين السلبي والإيجابي
+    const first = fresh(own.filter(q => !seen[q.i]), PER_GAME, seen), neg = first.filter(q => q.k === 'neg').length, half = PER_GAME / 2, whole = first.length ? null : GROUPS.filter(a => !a.some(q => seen[q.i]))[0];
+    all = whole || first.concat(fresh(BANK.concat(own.filter(q => seen[q.i])), PER_GAME - first.length, seen, { neg: half - neg, pos: PER_GAME - half - (first.length - neg) }));
   }
   const pool = { neg: mix(all.filter(q => q.k === 'neg')), pos: mix(all.filter(q => q.k === 'pos')) };
   const out = [];
@@ -204,7 +212,7 @@ async function startGame(code) {
   const ids = Object.keys(st.players || {}).sort((a, b) => (st.players[a].joined || 0) - (st.players[b].joined || 0));
   if (ids.length < 2) { toast('يلزم شخصان على الأقل للبدء'); return; }
   const lock = await runTransaction(R('rooms/' + code + '/starting'), c => (c && now() - c < 5000 ? undefined : now()), { applyLocally: false }); if (!lock.committed) return;
-  const qs = shuffled(st.custom, (st.settings || {}).only, seenAll(st)), base = 'rooms/' + code + '/', up = {};
+  const qs = shuffled(st.custom, (st.settings || {}).only, seenAll(st), (st.settings || {}).set), base = 'rooms/' + code + '/', up = {};
   up[base + 'roster'] = ids; up[base + 'qs'] = qs; up[base + 'results'] = null; up[base + 'done'] = null; ['given', 'self', 'cards', 'tr'].forEach(k => { up[base + k] = null; });
   up['answers/' + code] = null; up['live/' + code] = null;
   try { await update(ref(db), up); await turnTx(code, cur => cur.phase === 'lobby' ? newQuestion(st, 0) : undefined); }
@@ -325,7 +333,7 @@ const holdAuto = (code, st, on) => { const at = st.turn.at; return turnTx(code, 
 }); };
 async function toLobby(code) {
   const b = 'rooms/' + code + '/', up = {};
-  up[b + 'turn'] = { phase: 'lobby', at: now() }; ['roster', 'qs', 'results', 'done', 'starting', 'given', 'self', 'cards', 'tr'].forEach(k => { up[b + k] = null; });
+  up[b + 'turn'] = { phase: 'lobby', at: now() }; up[b + 'settings/set'] = null; ['roster', 'qs', 'results', 'done', 'starting', 'given', 'self', 'cards', 'tr'].forEach(k => { up[b + k] = null; });
   up['answers/' + code] = null; up['live/' + code] = null; await update(ref(db), up);
 }
 // ----- روبوتات للتجربة: تقيّم وحدها، وتديرها شاشة العرض -----
@@ -986,7 +994,7 @@ function renderPhone() {
   if (!st.players || !st.players[pid]) { closeSheet(); return once('out', () => { put(mid('🚪', 'لست في هذه الغرفة', '', '<button class="btn green" id="rj">الانضمام من جديد</button>')); $('rj').onclick = () => location.reload(); }); }
   const T = st.turn, host = st.hostPid === pid, h = host ? 'h' : '', look = she(st, pid) ? 'انظري إلى الشاشة' : 'انظر إلى الشاشة';
   if (T.phase === 'lobby') shareSeen(code, st); else markSeen(code, st, host);
-  if (T.phase !== 'lobby' && ($('pv') || $('cq'))) closeSheet();
+  if (T.phase !== 'lobby' && ($('pv') || $('cq') || $('gv'))) closeSheet();
   if (T.phase === 'final' || T.phase === 'sr') ph.draft = {};
   if (T.phase === 'lobby') { ph.draft = {}; ph.edit = -1; ph.key = 'lobby'; return phoneLobby(st, host); }
   if (T.paused) return once('pause' + h, () => { put(bar(st) + mid('☕', 'استراحة قصيرة', host ? '' : 'نكمل حين يضغط المضيف «متابعة»', host ? '<button class="btn green" id="go">متابعة اللعبة</button>' : '')); if (host) $('go').onclick = () => run(resume(code)); });
@@ -1033,9 +1041,9 @@ function renderPhone() {
 function phoneLobby(st, host) {
   const ps = st.players, ids = Object.keys(ps).sort((a, b) => (ps[a].joined || 0) - (ps[b].joined || 0));
   put(bar(st) + '<div class="mid" style="justify-content:flex-start;padding-top:14px"><h2>أنت في الغرفة</h2><p>' + (host ? (she(st, ph.pid) ? 'أنتِ المضيفة 👑 ابدئي حين يكتمل الجميع' : 'أنت المضيف 👑 ابدأ حين يكتمل الجميع') : 'بانتظار أن يبدأ المضيف اللعبة') + '</p>' +
-    (host ? '<div class="panel"><div class="lab">مؤقت لكل سؤال</div>' + timerSeg(st) + '<button class="btn dark" id="cqb">أسئلة خاصة بعائلتنا' + (st.custom.length ? ' (' + st.custom.length + ')' : '') + '</button><button class="btn light" id="bt" style="border:2px solid var(--line)">🤖 إضافة روبوت للتجربة</button><button class="btn green" id="sg"' + (ids.length < 2 ? ' disabled' : '') + '>ابدأ اللعبة (' + ids.length + ')</button>' + (ids.length === 2 ? '<div style="font-size:14px;color:var(--soft)">مع شخصين فقط سيعرف كل واحد تقييم الآخر له. الأفضل ثلاثة فأكثر.</div>' : '') + '</div>' : '') +
+    (host ? '<div class="panel"><div class="lab">مجموعة الأسئلة</div><button class="pick" id="gs"><span>' + groupName(st) + '</span><i></i></button><div class="lab">مؤقت لكل سؤال</div>' + timerSeg(st) + '<button class="btn dark" id="cqb">أسئلة خاصة بعائلتنا' + (st.custom.length ? ' (' + st.custom.length + ')' : '') + '</button><button class="btn light" id="bt" style="border:2px solid var(--line)">🤖 إضافة روبوت للتجربة</button><button class="btn green" id="sg"' + (ids.length < 2 ? ' disabled' : '') + '>ابدأ اللعبة (' + ids.length + ')</button>' + (ids.length === 2 ? '<div style="font-size:14px;color:var(--soft)">مع شخصين فقط سيعرف كل واحد تقييم الآخر له. الأفضل ثلاثة فأكثر.</div>' : '') + '</div>' : '') +
     '<div class="plist">' + ids.map(id => '<div class="prow">' + faceHtml(ps[id]) + '<div class="nm">' + esc(ps[id].name) + (st.hostPid === id ? ' 👑' : '') + '</div>' + (id === ph.pid ? '<button class="mini" id="cp">تغيير الصورة</button>' : host ? '<button class="mini bad" data-k="' + id + '">إزالة</button>' : '') + '</div>').join('') + '</div></div>');
-  if (host) { bindTimer(); $('cqb').onclick = customSheet; $('bt').onclick = () => { $('bt').disabled = true; run(addBot(ph.code, ph.st)); setTimeout(() => { if ($('bt')) $('bt').disabled = false; }, 1200); }; customList(); $('sg').onclick = () => { $('sg').disabled = true; startGame(ph.code).catch(e => { console.error(e); toast('تعذر البدء، حاول مرة أخرى'); if ($('sg')) $('sg').disabled = false; }); }; bindKick(); }
+  if (host) { bindTimer(); $('gs').onclick = groupSheet; groupList(); $('cqb').onclick = customSheet; $('bt').onclick = () => { $('bt').disabled = true; run(addBot(ph.code, ph.st)); setTimeout(() => { if ($('bt')) $('bt').disabled = false; }, 1200); }; customList(); $('sg').onclick = () => { $('sg').disabled = true; startGame(ph.code).catch(e => { console.error(e); toast('تعذر البدء، حاول مرة أخرى'); if ($('sg')) $('sg').disabled = false; }); }; bindKick(); }
   $('cp').onclick = photoSheet;
 }
 function photoSheet() {
@@ -1121,6 +1129,21 @@ const bindReacts = () => document.querySelectorAll('[data-e]').forEach(b => { b.
 // ----- الأسئلة الخاصة (المضيف، قبل البدء) -----
 const CQ = 'fr_custom';
 const savedQs = () => { try { const a = JSON.parse(store.get(CQ) || '[]'); return Array.isArray(a) ? a.filter(q => q && q.t) : []; } catch (e) { return []; } };
+// ----- اختيار مجموعة الأسئلة -----
+const groupName = st => { const c = chosen(st); return c === 'own' ? 'أسئلتنا الخاصة' : c ? 'المجموعة ' + c : 'تلقائي'; };
+function groupSheet() {
+  ph.peek = 0; $over.innerHTML = '<div class="veil" id="gv"><div class="sheet"><div class="top"><span>مجموعة الأسئلة</span><button class="mini" id="gx">تم</button></div><div id="glist"></div></div></div>';
+  $('gx').onclick = closeSheet; $('gv').onclick = e => { if (e.target.id === 'gv') closeSheet(); }; groupList();
+}
+function groupList() {
+  const box = $('glist'); if (!box) return; const st = ph.st, cur = chosen(st), seen = seenAll(st), left = BANK.filter(q => !seen[q.i]).length;
+  const row = (id, sign, name, note, peek) => '<div class="grow' + (id === cur ? ' on' : '') + '"><button class="gpick" data-g="' + id + '" aria-pressed="' + (id === cur) + '"><span class="gn">' + sign + '</span><span class="gt">' + name + '<small>' + note + '</small></span></button>' + (peek ? '<button class="mini" data-p="' + id + '">' + (ph.peek === id ? 'إخفاء' : 'عرض') + '</button>' : '') + '</div>';
+  box.innerHTML = row(0, '✨', 'تلقائي', left ? 'أسئلة لم تلعبوها من قبل' : 'لعبتم كل الأسئلة، فتعود الأقدم أولاً') +
+    GROUPS.map((a, i) => { const id = i + 1, k = a.filter(q => seen[q.i]).length; return row(id, id, 'المجموعة ' + id, !k ? 'لم تلعبوها بعد' : k === a.length ? '✓ لعبتموها كلها' : 'لعبتم منها ' + k + ' من ' + a.length, true) + (ph.peek === id ? '<div class="gq">' + a.map(q => '<div>' + (q.k === 'neg' ? '😈' : '😇') + ' ' + esc(q.t) + '</div>').join('') + '</div>' : ''); }).join('') +
+    (st.custom.length ? row('own', '🏠', 'أسئلتنا الخاصة', 'الأسئلة التي أضفتموها وحدها: ' + st.custom.length) : '');
+  box.querySelectorAll('[data-p]').forEach(b => { b.onclick = () => { ph.peek = ph.peek === +b.dataset.p ? 0 : +b.dataset.p; groupList(); }; });
+  box.querySelectorAll('[data-g]').forEach(b => { b.onclick = () => { const v = b.dataset.g, s = 'rooms/' + ph.code + '/settings/'; run(update(ref(db), { [s + 'set']: +v || null, [s + 'only']: v === 'own' ? true : null })); closeSheet(); }; });
+}
 function customSheet() {
   let kind = 'pos';
   $over.innerHTML = '<div class="veil" id="cq"><div class="sheet"><div class="top"><span>أسئلة عائلتنا</span><button class="mini" id="cx">تم</button></div><p style="margin:8px 0 14px;color:var(--soft);font-size:15px;line-height:1.6">أضف أسئلة خاصة بكم، وستدخل في الجولة القادمة مع أسئلة اللعبة. لا يراها أحد غيرك قبل اللعب.</p>' +
